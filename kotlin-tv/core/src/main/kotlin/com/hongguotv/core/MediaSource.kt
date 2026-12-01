@@ -41,18 +41,37 @@ internal object MediaUrlGuard {
     private val dohCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
     private val dohClient by lazy {
         OkHttpClient.Builder()
+            .withModernTls()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .callTimeout(4, TimeUnit.SECONDS)
             .build()
     }
 
-    fun isFakeIpAddress(addr: InetAddress): Boolean {
-        if (addr !is Inet4Address) return false
-        val b = addr.address
-        val b0 = b[0].toInt() and 0xFF
-        val b1 = b[1].toInt() and 0xFF
-        return b0 == 198 && b1 in 18..19
+    fun isFakeIpAddress(addr: InetAddress): Boolean = when (addr) {
+        is Inet4Address -> {
+            val b = addr.address
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            b0 == 198 && b1 in 18..19
+        }
+        is Inet6Address -> {
+            val b = addr.address
+            val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                (b[10].toInt() and 0xFF) == 0xFF &&
+                (b[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                val b0 = b[12].toInt() and 0xFF
+                val b1 = b[13].toInt() and 0xFF
+                b0 == 198 && b1 in 18..19
+            } else {
+                val b0 = b[0].toInt() and 0xFF
+                val b1 = b[1].toInt() and 0xFF
+                // Modern proxy/TUN IPv6 Fake-IP range fc00::/18
+                b0 == 0xFC && (b1 and 0xC0) == 0
+            }
+        }
+        else -> false
     }
 
     fun isPublicInetAddress(addr: InetAddress): Boolean {

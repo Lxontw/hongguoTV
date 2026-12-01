@@ -395,11 +395,12 @@ class ContentRepositoryTest {
             when (request.url.encodedPath) {
                 "/novel/player/multi_video_model/player/v1" -> {
                     assertEquals("POST", request.method)
-                    assertEquals("74332", request.url.queryParameter("version_code"))
-                    assertEquals("7.4.3.32", request.url.queryParameter("version_name"))
-                    assertEquals("vivo_8662_64", request.url.queryParameter("channel"))
-                    assertEquals("PGT-AN10", request.url.queryParameter("device_type"))
-                    assertEquals("12", request.url.queryParameter("os_version"))
+                    assertEquals("74532", request.url.queryParameter("version_code"))
+                    assertEquals("7.4.5.32", request.url.queryParameter("version_name"))
+                    assertEquals("74532", request.url.queryParameter("manifest_version_code"))
+                    assertEquals("update_64", request.url.queryParameter("channel"))
+                    assertEquals("25053RT47C", request.url.queryParameter("device_type"))
+                    assertEquals("16", request.url.queryParameter("os_version"))
                     assertTrue(request.url.queryParameter("cdid").orEmpty().isNotBlank())
                     assertNull(request.header("x-gorgon"))
                     assertNull(request.header("x-argus"))
@@ -415,7 +416,7 @@ class ContentRepositoryTest {
                     val gunzipped = java.util.zip.GZIPInputStream(rawGzip.inputStream()).readBytes().toString(Charsets.UTF_8)
                     val payload = JSONObject(gunzipped)
                     assertEquals("player", payload.getString("dr_scene"))
-                    assertEquals(1, payload.getJSONObject("biz_param").getInt("device_level"))
+                    assertEquals(4, payload.getJSONObject("biz_param").getInt("device_level"))
                     assertEquals("7700946421087751193", payload.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
                     if (request.url.queryParameter("device_id") == "111222333") {
                         ""
@@ -838,6 +839,135 @@ class ContentRepositoryTest {
             assertFalse("Expected $privateIp to be blocked", MediaUrlGuard.isPublicInetAddress(java.net.InetAddress.getByName(privateIp)))
         }
         assertTrue(MediaUrlGuard.isFakeIpAddress(java.net.InetAddress.getByName("198.18.0.1")))
+        assertTrue(MediaUrlGuard.isFakeIpAddress(java.net.InetAddress.getByName("fc00::1234")))
+        assertTrue(MediaUrlGuard.isFakeIpAddress(java.net.InetAddress.getByName("::ffff:198.18.0.1")))
+        assertFalse(MediaUrlGuard.isFakeIpAddress(java.net.InetAddress.getByName("fd12:3456::1")))
         assertFalse(MediaUrlGuard.isFakeIpAddress(java.net.InetAddress.getByName("8.8.8.8")))
+        assertNotNull(TlsCompat.trustConfig)
+        assertEquals(5, TlsCompat.bundledCertificateCount())
+    }
+
+    @Test fun detailRecoversFullEpisodesFromDirectoryAndAppVideoDetailWhenWebReturnsObfuscatedPreview() {
+        var failDirectory = false
+        val repo = repository { req ->
+            when (req.url.encodedPath) {
+                "/detail" -> """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"7710082607840496665","series_name":"测试混淆剧","episode_cnt":5,"accessible_episode_cnt":3,"vid_list":["v1_aaa","v1_bbb","v1_ccc"]}}}};</script>"""
+                "/reading/bookapi/directory/all_items/v/" -> {
+                    if (failDirectory) {
+                        JSONObject().put("code", 100001).put("message", "not available").toString()
+                    } else {
+                        JSONObject().put("code", 0).put(
+                            "data",
+                            JSONObject().put(
+                                "item_data_list",
+                                JSONArray()
+                                    .put(JSONObject().put("item_id", "7710082607840496701"))
+                                    .put(JSONObject().put("item_id", "7710082607840496702"))
+                                    .put(JSONObject().put("item_id", "7710082607840496703"))
+                                    .put(JSONObject().put("item_id", "7710082607840496704"))
+                                    .put(JSONObject().put("item_id", "7710082607840496705"))
+                            )
+                        ).toString()
+                    }
+                }
+                "/novel/player/video_detail/v1/" -> {
+                    assertEquals("POST", req.method)
+                    assertEquals("74532", req.url.queryParameter("manifest_version_code"))
+                    JSONObject().put("code", 0).put(
+                        "data",
+                        JSONObject().put(
+                            "video_data",
+                            JSONObject()
+                                .put("series_id", "7710082607840496665")
+                                .put("series_title", "测试混淆剧")
+                                .put("episode_cnt", 5)
+                                .put(
+                                    "video_list",
+                                    JSONArray()
+                                        .put(JSONObject().put("vid", "7710082607840496802").put("vid_index", 2))
+                                        .put(JSONObject().put("vid", "7710082607840496801").put("vid_index", 1))
+                                        .put(JSONObject().put("vid", "7710082607840496803").put("vid_index", 3))
+                                        .put(JSONObject().put("vid", "7710082607840496804").put("vid_index", 4))
+                                        .put(JSONObject().put("vid", "7710082607840496805").put("vid_index", 5))
+                                )
+                        )
+                    ).toString()
+                }
+                else -> error("Unexpected path: ${req.url.encodedPath}")
+            }
+        }
+        repo.deviceIdentity = mapOf("device_id" to "111222333", "iid" to "444555666", "cdid" to "cdid-1")
+
+        // Case 1: directory/all_items succeeds
+        val d1 = repo.detail("7710082607840496665")
+        assertEquals("测试混淆剧", d1.series.title)
+        assertEquals(5, d1.episodes.size)
+        assertEquals("7710082607840496701", d1.episodes.first())
+
+        // Case 2: directory/all_items returns non-zero code (Issue #159) -> falls back to POST /novel/player/video_detail/v1/
+        failDirectory = true
+        val d2 = repo.detail("7710082607840496665")
+        assertEquals("测试混淆剧", d2.series.title)
+        assertEquals(
+            listOf(
+                "7710082607840496801",
+                "7710082607840496802",
+                "7710082607840496803",
+                "7710082607840496804",
+                "7710082607840496805"
+            ),
+            d2.episodes
+        )
+    }
+
+    @Test fun v5VideoTabRetriesBackupHostOnNetworkTimeout() {
+        val hostsHit = mutableListOf<String>()
+        val modelJson = JSONObject()
+            .put("video_id", "vid-1")
+            .put("video_duration", 60.0)
+            .put(
+                "video_list",
+                JSONObject().put(
+                    "hd",
+                    JSONObject()
+                        .put("codec_type", "h264")
+                        .put("vwidth", 1080)
+                        .put("vheight", 1920)
+                        .put("quality_desc", "1080p")
+                        .put("main_url", "https://qznovelvod.com/hl-backup.mp4")
+                        .put("encrypt_info", JSONObject().put("encrypt", false))
+                )
+            )
+        val repo = ContentRepository(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                hostsHit += "${req.url.host}${req.url.encodedPath}"
+                when {
+                    req.url.encodedPath == "/novel/player/multi_video_model/player/v1" ->
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK").body("".toResponseBody()).build()
+                    req.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
+                        throw java.net.SocketTimeoutException("sinfonlineb timeout")
+                    req.url.host == "api5-normal-hl.fqnovel.com" -> {
+                        val body = JSONObject().put("code", 0).put(
+                            "data",
+                            JSONObject().put("video_model_data", JSONObject().put("7700946421087751193", JSONObject().put("video_model", modelJson)))
+                        ).toString()
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+                    }
+                    else -> error("Unexpected request: ${req.url}")
+                }
+            }.build()
+        )
+        repo.deviceIdentity = mapOf("device_id" to "111222333", "iid" to "444555666", "cdid" to "cdid-1")
+        val stream = repo.stream("7700946421087751193", 1080)
+        assertEquals("https://qznovelvod.com/hl-backup.mp4", stream.url)
+        assertEquals(
+            listOf(
+                "api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/player/v1",
+                "api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/",
+                "api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/"
+            ),
+            hostsHit
+        )
     }
 }

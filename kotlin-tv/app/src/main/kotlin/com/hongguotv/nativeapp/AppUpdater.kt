@@ -148,7 +148,13 @@ class AppUpdater(
             } catch (e: Exception) {
                 main.post { if (active && generation == ticket) {
                     busy = false; ready = false
-                    updateStatus(if (e is IOException) e.message ?: "更新失败，请重试" else "更新校验失败，请重试"); renderActions()
+                    val friendly = when {
+                        e is javax.net.ssl.SSLException || e.cause is java.security.cert.CertificateException ->
+                            "安全連線憑證驗證失敗，請確認電視系統日期與時間是否正確後重試"
+                        e is IOException -> e.message ?: "更新失败，请重试"
+                        else -> "更新校验失败，请重试"
+                    }
+                    updateStatus(friendly); renderActions()
                 } }
             }
         }

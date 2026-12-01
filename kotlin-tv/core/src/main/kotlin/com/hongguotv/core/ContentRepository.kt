@@ -57,6 +57,7 @@ class SearchSessionExpiredException: IOException("搜索结果已过期，请从
 
 class ContentRepository(
     val http: OkHttpClient = OkHttpClient.Builder()
+        .withModernTls()
         .dns(MediaUrlGuard.PublicDns)
         .connectTimeout(15,TimeUnit.SECONDS)
         .readTimeout(30,TimeUnit.SECONDS)
@@ -209,6 +210,12 @@ class ContentRepository(
             } catch (e: IOException) {
                 lastException = e
                 if (attempt == maxAttempts) throw e
+                try {
+                    Thread.sleep(350L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw java.io.InterruptedIOException("请求已取消")
+                }
             }
         }
         throw lastException ?: IOException("内容请求失败")
@@ -729,22 +736,96 @@ class ContentRepository(
             "$site/player/$id" to listOf("player_(series_id)/page", "player_(series_id)/(vid)/page", "detail_page")
         )
         var lastError: IOException? = null
+        var webSeriesDetail: JSONObject? = null
         for ((url, keys) in candidates) {
             try {
                 val loaderData = router(url)
                 val o = keys.asSequence().mapNotNull { loaderData.optJSONObject(it)?.optJSONObject("seriesDetail") }.firstOrNull()
                     ?: throw IOException("剧集详情暂不可用")
-                val raw = o.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
-                val episodes = (0 until raw.length()).map { raw.getString(it) }
-                if (episodes.isEmpty() || episodes.any { !it.matches(Regex("[0-9]{1,30}")) } || episodes.distinct().size != episodes.size) {
-                    throw IOException("分集数据异常")
+                EpisodeDirectory.fromWeb(o)?.let { webEpisodes ->
+                    return Detail(card(o).copy(id = id), webEpisodes)
                 }
-                return Detail(card(o).copy(id = id), episodes)
+                webSeriesDetail = o
+                break
             } catch (e: IOException) {
                 lastError = e
             }
         }
-        throw lastError ?: IOException("剧集详情暂不可用")
+        val expectedCount = webSeriesDetail?.let(EpisodeDirectory::expectedCount) ?: 0
+        val webCard = webSeriesDetail?.let { card(it).copy(id = id) }
+
+        if (webCard != null) {
+            val dirAttempt = runCatching { directoryEpisodes(id, expectedCount) }
+            dirAttempt.getOrNull()?.let { episodes ->
+                return Detail(webCard, episodes)
+            }
+            lastError = dirAttempt.exceptionOrNull() as? IOException ?: lastError
+        }
+
+        val appDetailAttempt = runCatching { appVideoDetail(id, expectedCount) }
+        appDetailAttempt.getOrNull()?.let { appDetail ->
+            val mergedSeries = if (webCard != null && webCard.title.isNotBlank()) {
+                webCard.copy(
+                    cover = webCard.cover.ifEmpty { appDetail.series.cover },
+                    description = webCard.description.ifEmpty { appDetail.series.description },
+                    badge = webCard.badge.ifEmpty { appDetail.series.badge }
+                )
+            } else {
+                appDetail.series
+            }
+            return Detail(mergedSeries, appDetail.episodes)
+        }
+        val appErr = appDetailAttempt.exceptionOrNull() as? IOException
+        throw appErr ?: lastError ?: IOException("剧集详情暂不可用")
+    }
+
+    private fun directoryEpisodes(id: String, expectedCount: Int): List<String> {
+        var failure: IOException? = null
+        val values = LinkedHashMap(deviceProfile()).apply {
+            put("book_id", id)
+            put("need_version", "true")
+        }
+        for (host in listOf("https://api5-normal-sinfonlinea.fqnovel.com", "https://api5-normal-sinfonlineb.fqnovel.com")) {
+            try {
+                val signed = signer.sign("$host/reading/bookapi/directory/all_items/v/", values)
+                return EpisodeDirectory.parseDirectoryAllItems(text(signed.url, signed), expectedCount)
+            } catch (e: IOException) {
+                failure = e
+            }
+        }
+        throw failure ?: IOException("完整分集暂不可用，请稍后重试")
+    }
+
+    private fun appVideoDetail(id: String, expectedCount: Int): Detail {
+        if (deviceIdentity["device_id"].isNullOrBlank() || deviceIdentity["iid"].isNullOrBlank()) {
+            registerDeviceOrThrowRefusal()
+        }
+        val payload = """{"series_id":"$id","biz_param":{"caller_scene":"single_col","detail_page_version":0,"from_video_id":"","need_all_video_definition":false,"need_mp4_align":false,"source":4,"video_id_type":1}}"""
+        val bodyBytes = PlayerSigner.gzip(payload.toByteArray(Charsets.UTF_8))
+        var failure: IOException? = null
+        var renewed = false
+        for (host in listOf("https://api5-normal-sinfonlineb.fqnovel.com", "https://api5-normal-sinfonlinea.fqnovel.com")) {
+            try {
+                val signed = v5Signer.signPlayback("$host/novel/player/video_detail/v1/", buildV5DeviceValues(), bodyBytes, clock())
+                val headers = LinkedHashMap(signed.headers).apply {
+                    put("User-Agent", VendorConstants.PLAYER_UA)
+                    put("Accept", "application/json")
+                    put("Content-Encoding", "gzip")
+                    put("Content-Type", "application/json; charset=UTF-8")
+                    put("x-ss-stub", digest("MD5", bodyBytes).hex().uppercase())
+                }
+                val raw = text(signed.url, Signer.Request(signed.url, headers, bodyBytes))
+                if (raw.isBlank() && !renewed) {
+                    renewed = true
+                    registerDeviceOrThrowRefusal()
+                    continue
+                }
+                return EpisodeDirectory.parseAppVideoDetail(raw, id, expectedCount)
+            } catch (e: IOException) {
+                failure = e
+            }
+        }
+        throw failure ?: IOException("完整分集暂不可用，请稍后重试")
     }
     private class EmptyModelResponseException : IOException("播放接口暂不可用（空响应）")
     private class DeviceRegistrationRefusedException(message: String) : IOException(message)
@@ -822,28 +903,40 @@ class ContentRepository(
         return Signer.Request(url, headers, bodyBytes)
     }
 
+    private fun buildV5DeviceValues(extra: Map<String, String> = emptyMap()): LinkedHashMap<String, String> {
+        val profile = deviceProfile()
+        val cdid = profile["cdid"]?.takeIf { it.isNotBlank() } ?: playbackCdid
+        return linkedMapOf(
+            "aid" to "8662",
+            "app_name" to "novelread",
+            "version_code" to "74532",
+            "version_name" to "7.4.5.32",
+            "update_version_code" to "74532",
+            "manifest_version_code" to "74532",
+            "os" to "android",
+            "ssmix" to "a",
+            "channel" to "update_64",
+            "device_platform" to "android",
+            "device_type" to "25053RT47C",
+            "device_brand" to "Redmi",
+            "os_version" to "16",
+            "os_api" to "36",
+            "ac" to "wifi",
+            "language" to "zh",
+            "host_abi" to "arm64-v8a",
+            "iid" to profile.getValue("iid"),
+            "cdid" to cdid,
+            "device_id" to profile.getValue("device_id")
+        ).apply { putAll(extra) }
+    }
+
     internal fun buildV5PlaybackRequest(
         id: String,
         host: String = "https://api5-normal-sinfonlinea.fqnovel.com",
         stampMs: Long = clock()
     ): Signer.Request {
-        val profile = deviceProfile()
-        val cdid = profile["cdid"]?.takeIf { it.isNotBlank() } ?: playbackCdid
-        val values = linkedMapOf(
-            "aid" to "8662",
-            "app_name" to "novelread",
-            "version_code" to "74332",
-            "version_name" to "7.4.3.32",
-            "channel" to "vivo_8662_64",
-            "device_platform" to "android",
-            "device_type" to "PGT-AN10",
-            "os_version" to "12",
-            "update_version_code" to "74332",
-            "iid" to profile.getValue("iid"),
-            "cdid" to cdid,
-            "device_id" to profile.getValue("device_id")
-        )
-        val payload = """{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"player"}"""
+        val values = buildV5DeviceValues()
+        val payload = """{"biz_param":{"detail_page_version":0,"device_level":4,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"player"}"""
         val bodyBytes = PlayerSigner.gzip(payload.toByteArray(Charsets.UTF_8))
         val signed = v5Signer.signPlayback("$host/novel/player/multi_video_model/player/v1", values, bodyBytes, stampMs)
         val headers = LinkedHashMap(signed.headers).apply {
@@ -861,30 +954,18 @@ class ContentRepository(
         host: String = "https://api5-normal-sinfonlineb.fqnovel.com",
         stampMs: Long = clock()
     ): Signer.Request {
-        val profile = deviceProfile()
-        val cdid = profile["cdid"]?.takeIf { it.isNotBlank() } ?: playbackCdid
-        val values = linkedMapOf(
-            "aid" to "8662",
-            "app_name" to "novelread",
-            "version_code" to "74332",
-            "version_name" to "7.4.3.32",
-            "channel" to "vivo_8662_64",
-            "device_platform" to "android",
-            "device_type" to "PGT-AN10",
-            "os_version" to "12",
-            "update_version_code" to "74332",
-            "iid" to profile.getValue("iid"),
-            "cdid" to cdid,
-            "device_id" to profile.getValue("device_id"),
-            "video_id" to id,
-            "video_id_type" to "0",
-            "device_level" to "1",
-            "need_all_video_definition" to "1",
-            "need_mp4_align" to "0",
-            "use_os_player" to "0",
-            "video_platform" to "1024",
-            "source" to "0",
-            "from_video_id" to ""
+        val values = buildV5DeviceValues(
+            linkedMapOf(
+                "video_id" to id,
+                "video_id_type" to "0",
+                "device_level" to "1",
+                "need_all_video_definition" to "1",
+                "need_mp4_align" to "0",
+                "use_os_player" to "0",
+                "video_platform" to "1024",
+                "source" to "0",
+                "from_video_id" to ""
+            )
         )
         val signed = v5Signer.signPlayback(
             "$host/reading/bookapi/video_tab/multi_video_model/v1/",
@@ -908,20 +989,43 @@ class ContentRepository(
         return videoModelOf(data, id) ?: throw IOException("播放接口暂不可用（没有播放模型）")
     }
 
+    private fun executeV5VideoTabWithFailover(id: String): JSONObject {
+        val hosts = listOf(
+            "https://api5-normal-sinfonlineb.fqnovel.com",
+            "https://api5-normal-hl.fqnovel.com",
+            "https://api5-normal-lf.fqnovel.com"
+        )
+        var lastTransient: IOException? = null
+        for (host in hosts) {
+            try {
+                return executePlaybackCandidate(buildV5VideoTabRequest(id, host), id)
+            } catch (empty: EmptyModelResponseException) {
+                throw empty
+            } catch (e: IOException) {
+                val msg = e.message.orEmpty()
+                val isBusinessOrAuthReject = msg.startsWith("播放接口暂不可用") ||
+                    msg.contains("HTTP 401") || msg.contains("HTTP 403") || msg.contains("HTTP 429")
+                if (isBusinessOrAuthReject) throw e
+                lastTransient = e
+            }
+        }
+        throw lastTransient ?: IOException("播放接口暂不可用")
+    }
+
     private fun trySameIdentityPlayback(id: String, preferVideoTab: Boolean): JSONObject? {
-        val doors: List<Pair<String, () -> Signer.Request>> = if (preferVideoTab) {
+        val doors: List<Pair<String, () -> JSONObject>> = if (preferVideoTab) {
             listOf(
-                "v5-tab" to { buildV5VideoTabRequest(id) },
-                "v5-post" to { buildV5PlaybackRequest(id) }
+                "v5-tab" to { executeV5VideoTabWithFailover(id) },
+                "v5-post" to { executePlaybackCandidate(buildV5PlaybackRequest(id), id) }
             )
         } else {
             listOf(
-                "v5-post" to { buildV5PlaybackRequest(id) },
-                "v5-tab" to { buildV5VideoTabRequest(id) }
+                "v5-post" to { executePlaybackCandidate(buildV5PlaybackRequest(id), id) },
+                "v5-tab" to { executeV5VideoTabWithFailover(id) }
             )
         }
-        for ((doorName, buildReq) in doors) {
-            val attempt = runCatching { executePlaybackCandidate(buildReq(), id) }
+        for ((doorName, invokeDoor) in doors) {
+            val attempt = runCatching { invokeDoor() }
             attempt.getOrNull()?.let { model ->
                 if (doorName == "v5-post") v5PostCooldownUntil = 0L
                 return model

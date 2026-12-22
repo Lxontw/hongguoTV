@@ -12,8 +12,8 @@ android {
         applicationId = "com.hongguotv.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 26
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.9.16"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 27
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.9.17"
     }
     buildFeatures { buildConfig = true }
     signingConfigs {

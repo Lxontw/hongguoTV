@@ -80,6 +80,23 @@ class ContentRepository(
     private val genreCache=java.util.concurrent.ConcurrentHashMap<ContentType,Pair<Long,List<GenreFilter>>>()
     private val newReleaseCacheLock = Any()
     @Volatile private var newReleaseCache: Pair<Long, List<Series>>? = null
+    private data class SearchCacheKey(val source: MediaSource, val type: ContentType, val query: String, val page: Int)
+    private val searchCache = linkedMapOf<SearchCacheKey, Pair<Long, CatalogPage>>()
+    private val siblingsCache = linkedMapOf<String, Pair<Long, List<Series>>>()
+    private val parallelSearchExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "hongguotv-search-parallel").apply { isDaemon = true }
+    }
+    private val pendingSearches = java.util.concurrent.ConcurrentHashMap<SearchCacheKey, java.util.concurrent.CompletableFuture<CatalogPage>>()
+    private val appSearchRoutes = linkedSetOf<Pair<ContentType, String>>()
+    private val searchHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+    var parallelSearch: Boolean = true
     private val registrationBackoffMs = listOf(10_000L, 15_000L, 30_000L, 60_000L, 120_000L, 300_000L)
     private val registrationCooldownLock = Any()
     @Volatile private var registrationCooldownUntil = 0L
@@ -172,13 +189,12 @@ class ContentRepository(
     private fun text(url: String, signed: Signer.Request? = null, extraHeaders: Map<String, String> = emptyMap()): String {
         val isWeb = url.startsWith(site)
         val defaultUa = if (isWeb) VendorConstants.WEB_UA else VendorConstants.VIDEO_UA
-        val maxAttempts = if (isWeb && signed == null) 3 else 1
+        val maxAttempts = if (isWeb && signed == null) 2 else 1
         var lastException: IOException? = null
 
         for (attempt in 1..maxAttempts) {
             try {
                 val request = Request.Builder().url(url).header("User-Agent", defaultUa)
-                if (isWeb) request.header("Connection", "close")
                 extraHeaders.forEach { (k, v) -> request.header(k, v) }
                 signed?.headers?.forEach { (k, v) -> request.header(k, v) }
                 signed?.body?.let { request.post(it.toRequestBody("application/json; charset=utf-8".toMediaType())) }
@@ -211,7 +227,7 @@ class ContentRepository(
                 lastException = e
                 if (attempt == maxAttempts) throw e
                 try {
-                    Thread.sleep(350L)
+                    Thread.sleep(200L)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw java.io.InterruptedIOException("请求已取消")
@@ -415,18 +431,32 @@ class ContentRepository(
         return map.values.toList()
     }
 
+    private class WebSearchBlockedException(message: String) : IOException(message)
+
     internal fun webSearch(query: String, page: Int): CatalogPage {
         val headers = mapOf(
             "Accept" to "application/json, text/plain, */*",
             "Accept-Language" to "zh-CN,zh;q=0.9",
             "Referer" to "$site/"
         )
-        val raw = text("$site/api/search/result?aid=8662&query=${Signer.encode(query)}&page=$page", extraHeaders = headers).trim()
+        val url = "$site/api/search/result?aid=8662&query=${Signer.encode(query)}&page=$page"
+        val request = Request.Builder().url(url).header("User-Agent", VendorConstants.WEB_UA)
+        headers.forEach { (k, v) -> request.header(k, v) }
+        val raw = RequestScope.execute(searchHttp.newCall(request.build())) { response ->
+            if (response.code == 403 || response.code == 444 || response.code == 429) {
+                throw WebSearchBlockedException("官网搜索受限（HTTP ${response.code}）")
+            }
+            if (!response.isSuccessful) throw IOException("内容请求失败（HTTP ${response.code}）")
+            val body = response.body ?: throw IOException("内容响应为空")
+            if (body.contentLength() > 8 * 1024 * 1024) throw IOException("内容响应过大")
+            String(body.bytes(), Charsets.UTF_8)
+        }.trim()
+        if (raw.isEmpty()) throw WebSearchBlockedException("官网搜索响应为空")
         if (raw.startsWith("{")) {
             val json = JSONObject(raw)
             if (json.opt("code") is String) {
                 val msg = json.str("message").ifEmpty { json.str("code") }
-                throw IOException("官网搜索暂不可用（$msg）")
+                throw WebSearchBlockedException("官网搜索暂不可用（$msg）")
             }
             val rows = json.optJSONArray("searchList") ?: throw IOException("官网搜索数据格式异常")
             val items = valid(rows.objects().map(::card))
@@ -434,19 +464,22 @@ class ContentRepository(
             val hasMore = json.optBoolean("hasMore", false) && page < 100
             return CatalogPage(items, hasMore)
         }
-        val data = extractRouter(raw).getJSONObject("loaderData")
-        val section = data.optJSONObject("search_(keyword)/page")
-            ?: data.optJSONObject("search_page")
-            ?: throw IOException("官网搜索页面缺少数据")
-        val rows = section.optJSONArray("searchList") ?: throw IOException("官网搜索数据缺失")
-        val items = valid(rows.objects().map(::card))
-        return CatalogPage(items, items.isNotEmpty() && page < 100)
+        if (raw.contains("_ROUTER_DATA")) {
+            val data = extractRouter(raw).getJSONObject("loaderData")
+            val section = data.optJSONObject("search_(keyword)/page")
+                ?: data.optJSONObject("search_page")
+                ?: throw WebSearchBlockedException("官网搜索页面缺少数据")
+            val rows = section.optJSONArray("searchList") ?: throw WebSearchBlockedException("官网搜索数据缺失")
+            val items = valid(rows.objects().map(::card))
+            return CatalogPage(items, items.isNotEmpty() && page < 100)
+        }
+        throw WebSearchBlockedException("官网搜索返回了非数据网页")
     }
 
     private fun loadNewReleasePool(): List<Series> {
         val now = clock()
         synchronized(newReleaseCacheLock) {
-            newReleaseCache?.takeIf { now - it.first < 60_000L }?.let { return it.second }
+            newReleaseCache?.takeIf { now - it.first < 300_000L }?.let { return it.second }
         }
         val values = LinkedHashMap(deviceProfile())
         for (k in listOf("version_code", "manifest_version_code", "update_version_code", "pv_player")) values[k] = "73532"
@@ -457,22 +490,25 @@ class ContentRepository(
             Triple("comic_series", "comic_series", ContentType.COMIC)
         )
         val hosts = listOf("https://api5-normal-lf.fqnovel.com", "https://api5-normal-lq.fqnovel.com")
-        val collected = mutableListOf<Series>()
-        for ((reqScene, genre, cType) in configs) {
-            val basePayload = AppCategoryCatalog.buildPayload(cType, AppCategoryCatalog.NEW_TODAY_ID, 0, "", 1)
-            basePayload.put("req_scene", reqScene)
-            basePayload.getJSONObject("select_items").put("genre", JSONArray().put(genre))
-            val payloadBytes = basePayload.toString().toByteArray(Charsets.UTF_8)
-            for (host in hosts) {
-                val parsed = runCatching {
-                    val signed = signer.sign(host + AppCategoryCatalog.CATEGORY_PATH, values, payloadBytes)
-                    AppCategoryCatalog.parseResponse(text(signed.url, signed), cType, 0, emptyList())
-                }.getOrNull()
-                if (parsed != null) {
-                    collected += parsed.items
-                    break
+        val futures = configs.map { (reqScene, genre, cType) ->
+            parallelSearchExecutor.submit<List<Series>> {
+                val basePayload = AppCategoryCatalog.buildPayload(cType, AppCategoryCatalog.NEW_TODAY_ID, 0, "", 1)
+                basePayload.put("req_scene", reqScene)
+                basePayload.getJSONObject("select_items").put("genre", JSONArray().put(genre))
+                val payloadBytes = basePayload.toString().toByteArray(Charsets.UTF_8)
+                for (host in hosts) {
+                    val parsed = runCatching {
+                        val signed = signer.sign(host + AppCategoryCatalog.CATEGORY_PATH, values, payloadBytes)
+                        AppCategoryCatalog.parseResponse(text(signed.url, signed), cType, 0, emptyList())
+                    }.getOrNull()
+                    if (parsed != null) return@submit parsed.items
                 }
+                emptyList()
             }
+        }
+        val collected = mutableListOf<Series>()
+        for (future in futures) {
+            runCatching { future.get(8, TimeUnit.SECONDS) }.getOrNull()?.let { collected += it }
         }
         val merged = mergeSeries(collected, emptyList())
         if (merged.isNotEmpty()) {
@@ -519,23 +555,80 @@ class ContentRepository(
         }
     }
 
+    private fun getCachedSearch(key: SearchCacheKey): CatalogPage? = synchronized(searchCache) {
+        val now = clock()
+        searchCache.entries.removeAll { now - it.value.first > 120_000L }
+        searchCache[key]?.second
+    }
+
+    private fun putCachedSearch(key: SearchCacheKey, value: CatalogPage) {
+        if (value.items.isEmpty()) return
+        synchronized(searchCache) {
+            searchCache[key] = clock() to value
+            while (searchCache.size > 60) searchCache.remove(searchCache.keys.first())
+        }
+    }
+
     fun search(keyword: String, page: Int = 1, type: ContentType = ContentType.SHORT, source: MediaSource = MediaSource.HONGGUO): CatalogPage {
         require(keyword.isNotBlank() && keyword.length<=80 && page in 1..100)
         val normalized = ChineseConverter.toSimplified(keyword).trim()
         val query = if(normalized.isNotBlank()) normalized else keyword.trim()
-        when (source) {
-            MediaSource.XIFAN -> return xifan.search(query, page)
-            MediaSource.HEMA -> return hema.search(query, page)
-            MediaSource.REELSHORT -> return reelshort.search(query, page)
-            MediaSource.DRAMABOX -> return dramabox.search(query, page)
-            MediaSource.HONGGUO -> {}
+        val cacheKey = SearchCacheKey(source, type, query, page)
+        getCachedSearch(cacheKey)?.let { return it }
+        if (parallelSearch) {
+            val mine = java.util.concurrent.CompletableFuture<CatalogPage>()
+            val existing = pendingSearches.putIfAbsent(cacheKey, mine)
+            if (existing != null) {
+                return try {
+                    existing.get(15, TimeUnit.SECONDS)
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw (e.cause as? IOException ?: IOException(e.cause?.message ?: "搜索暂不可用", e.cause))
+                } catch (e: Exception) {
+                    throw IOException("搜索超时，请稍后重试", e)
+                }
+            }
+            try {
+                val result = executeSearch(query, page, type, source)
+                putCachedSearch(cacheKey, result)
+                mine.complete(result)
+                return result
+            } catch (t: Throwable) {
+                mine.completeExceptionally(t)
+                throw t
+            } finally {
+                pendingSearches.remove(cacheKey, mine)
+            }
         }
+        val result = executeSearch(query, page, type, source)
+        putCachedSearch(cacheKey, result)
+        return result
+    }
+
+    private fun executeSearch(query: String, page: Int, type: ContentType, source: MediaSource): CatalogPage = when (source) {
+        MediaSource.XIFAN -> xifan.search(query, page)
+        MediaSource.HEMA -> hema.search(query, page)
+        MediaSource.REELSHORT -> reelshort.search(query, page)
+        MediaSource.DRAMABOX -> dramabox.search(query, page)
+        MediaSource.HONGGUO -> hongguoSearch(query, page, type)
+    }
+
+    private fun hongguoSearch(query: String, page: Int, type: ContentType): CatalogPage {
+        val routeKey = type to query
         if (page > 1) {
             val cursor = getSearchCursor(type, query, page)
-            if (cursor?.channel == "web") {
-                val webRes = webSearch(query, page)
-                if (webRes.hasMore) saveSearchCursor(type, query, page, SearchCursor("", "", null, clock(), "web"))
-                return webRes
+            val forceApp = synchronized(appSearchRoutes) { routeKey in appSearchRoutes }
+            if (!forceApp && cursor?.channel == "web") {
+                try {
+                    val webRes = webSearch(query, page)
+                    if (webRes.hasMore) saveSearchCursor(type, query, page, SearchCursor("", "", null, clock(), "web"))
+                    return webRes
+                } catch (_: WebSearchBlockedException) {
+                    synchronized(appSearchRoutes) {
+                        appSearchRoutes += routeKey
+                        while (appSearchRoutes.size > 100) appSearchRoutes.remove(appSearchRoutes.first())
+                    }
+                    return appSearchWithRenewal(query, page, type)
+                }
             }
             if (cursor == null && type == ContentType.COMIC) throw SearchSessionExpiredException()
             val appAttempt = runCatching { appSearchWithRenewal(query, page, type) }
@@ -545,6 +638,14 @@ class ContentRepository(
             return webSearch(query, page)
         }
 
+        val skipWeb = synchronized(appSearchRoutes) { routeKey in appSearchRoutes }
+        val webFuture = if (parallelSearch && !skipWeb) {
+            parallelSearchExecutor.submit<Result<CatalogPage>> {
+                runCatching { webSearch(query, 1) }
+            }
+        } else {
+            null
+        }
         val appAttempt = runCatching { appSearchWithRenewal(query, 1, type) }
         val appResult = appAttempt.getOrNull()
         val appError = appAttempt.exceptionOrNull()
@@ -552,10 +653,25 @@ class ContentRepository(
 
         var webResult: CatalogPage? = null
         var webError: Throwable? = null
-        if (appResult == null || appItems.isEmpty() || !hasExactTitleMatch(appItems, query)) {
-            val webAttempt = runCatching { webSearch(query, 1) }
+        if (!skipWeb && (appResult == null || appItems.isEmpty() || !hasExactTitleMatch(appItems, query))) {
+            val webAttempt = if (webFuture != null) {
+                runCatching { webFuture.get(10, TimeUnit.SECONDS) }.getOrElse { Result.failure(it) }
+            } else {
+                runCatching { webSearch(query, 1) }
+            }
             webResult = webAttempt.getOrNull()
             webError = webAttempt.exceptionOrNull()
+            if (webError is WebSearchBlockedException) {
+                synchronized(appSearchRoutes) {
+                    appSearchRoutes += routeKey
+                    while (appSearchRoutes.size > 100) appSearchRoutes.remove(appSearchRoutes.first())
+                }
+            }
+        } else if (webFuture != null && webFuture.isDone) {
+            val webAttempt = runCatching { webFuture.get() }.getOrNull()
+            webResult = webAttempt?.getOrNull()
+        } else {
+            webFuture?.cancel(true)
         }
 
         if (appResult == null && webResult == null) {
@@ -598,6 +714,11 @@ class ContentRepository(
     fun searchSiblings(series: Series): List<Series> {
         val source = MediaSource.fromSeriesOrEpisodeId(series.id)
         if (source != MediaSource.HONGGUO) return listOf(series)
+        synchronized(siblingsCache) {
+            val now = clock()
+            siblingsCache.entries.removeAll { now - it.value.first > 300_000L }
+            siblingsCache[series.id]?.second?.let { return it }
+        }
         val parsed = SeriesSeasons.parse(series.title)
         val base = if (!parsed.matched && (series.title.contains('：') || series.title.contains(':'))) {
             series.title.substringBefore('：').substringBefore(':').trim().ifEmpty { parsed.base }
@@ -608,44 +729,35 @@ class ContentRepository(
         try {
             val page1 = search(base, 1, ContentType.SHORT)
             list.addAll(page1.items)
-            if (page1.hasMore) {
-                runCatching { search(base, 2, ContentType.SHORT).items }.getOrNull()?.let { list.addAll(it) }
-            }
         } catch (_: Exception) {
         }
         val initialSiblings = SeriesSeasons.siblings(series.title, (list + series).distinctBy { it.id })
         val matchedSeasons = initialSiblings.mapNotNull { s ->
             SeriesSeasons.parse(s.title).takeIf { it.matched }?.season
         }.toSet()
+        // At most 2 targeted follow-up searches (aligned with jackotom/hongguo-drama series-search.js).
         if (parsed.matched || matchedSeasons.size > 1 || (matchedSeasons.maxOrNull() ?: 1) > 1) {
-            val probeTargets = listOf(
-                listOf(2, 3, 4, 5),
-                listOf(6, 7, 8, 9, 10),
-                listOf(11, 12, 13, 14, 15),
-                listOf(16, 17, 18, 19, 20)
-            )
-            for (group in probeTargets) {
-                val missing = group.filter { it !in matchedSeasons }
-                if (missing.isEmpty()) continue
-                val suffixQuery = missing.joinToString(" ") { "第${SeriesSeasons.toChineseNumber(it)}季" }
-                val query = "$base $suffixQuery".take(80)
-                runCatching { search(query, 1, ContentType.SHORT).items }.getOrNull()?.let { list.addAll(it) }
+            val knownSeasons = matchedSeasons.toMutableSet()
+            if (parsed.matched) knownSeasons += parsed.season
+            val anchor = if (parsed.matched) parsed.season else (matchedSeasons.maxOrNull() ?: 1)
+            var nextSeason = anchor + 1
+            while (nextSeason <= 99 && nextSeason in knownSeasons) nextSeason++
+            val queries = mutableListOf<String>()
+            if (nextSeason in 2..99) {
+                queries += "${base}第${SeriesSeasons.toChineseNumber(nextSeason)}季".take(80)
+                queries += "${base}第${nextSeason}季".take(80)
             }
-            val afterCompound = SeriesSeasons.siblings(series.title, (list + series).distinctBy { it.id })
-            val currentSeasons = afterCompound.mapNotNull { s ->
-                SeriesSeasons.parse(s.title).takeIf { it.matched }?.season
-            }.toSet()
-            val maxKnown = maxOf(currentSeasons.maxOrNull() ?: 1, if (parsed.matched) parsed.season else 1)
-            if (maxKnown > 1) {
-                val stillMissing = (1..(maxKnown + 1).coerceAtMost(25)).filter { it !in currentSeasons }.take(6)
-                for (num in stillMissing) {
-                    val q = "${base}第${SeriesSeasons.toChineseNumber(num)}季".take(80)
-                    runCatching { search(q, 1, ContentType.SHORT).items }.getOrNull()?.let { list.addAll(it) }
-                }
+            for (q in queries.distinct().take(2)) {
+                runCatching { search(q, 1, ContentType.SHORT).items }.getOrNull()?.let { list.addAll(it) }
             }
         }
         val all = (list + series).distinctBy { it.id }
-        return SeriesSeasons.siblings(series.title, all)
+        val result = SeriesSeasons.siblings(series.title, all)
+        synchronized(siblingsCache) {
+            siblingsCache[series.id] = clock() to result
+            while (siblingsCache.size > 100) siblingsCache.remove(siblingsCache.keys.first())
+        }
+        return result
     }
 
     private class EmptySearchResponseException : IOException("搜索接口暂不可用")
@@ -667,6 +779,85 @@ class ContentRepository(
         } catch (_: ComicTabUnavailableException) {
             call(ContentType.SHORT)
         }
+    }
+
+    private fun formatHeatCount(num: Double): String {
+        if (!num.isFinite() || num <= 0.0) return ""
+        return when {
+            num >= 1e8 -> "%.1f".format(num / 1e8).removeSuffix(".0") + "亿热度"
+            num >= 1e4 -> "%.1f".format(num / 1e4).removeSuffix(".0") + "万热度"
+            else -> "${Math.round(num)}热度"
+        }
+    }
+
+    private fun normalizeHeatText(raw: Any?): String {
+        if (raw == null || raw === JSONObject.NULL) return ""
+        if (raw is Number) return formatHeatCount(raw.toDouble())
+        val text = cleanSearchTitle(raw.toString())
+        if (text.isEmpty()) return ""
+        if (text.matches(Regex("\\d+(?:\\.\\d+)?"))) return text.toDoubleOrNull()?.let(::formatHeatCount).orEmpty()
+        if (text.matches(Regex("[\\d.,]+\\s*[万亿]"))) return text.replace(Regex("\\s+"), "") + "热度"
+        if (Regex("[\\d.,]+\\s*[万亿]?\\s*(?:热度|在看|播放|人看|赞|收藏)").containsMatchIn(text)) return text.take(20)
+        return ""
+    }
+
+    private fun extractRatingAndHeat(vararg sources: JSONObject?): String {
+        var rating = ""
+        var heat = ""
+        for (src in sources) {
+            if (src == null) continue
+            if (rating.isEmpty()) {
+                for (key in listOf("rating", "score", "series_score", "book_score", "score_text")) {
+                    val raw = src.opt(key)
+                    if (raw == null || raw === JSONObject.NULL) continue
+                    val match = Regex("^(\\d+(?:\\.\\d+)?)\\s*分?$").matchEntire(raw.toString().trim()) ?: continue
+                    val num = match.groupValues[1].toDoubleOrNull() ?: continue
+                    if (num in 0.1..10.0) {
+                        val rounded = Math.round(num * 10.0) / 10.0
+                        rating = if (rounded % 1.0 == 0.0) "${rounded.toInt()}分" else "${rounded}分"
+                        break
+                    }
+                }
+            }
+            if (heat.isEmpty()) {
+                for (key in listOf("heat_text", "heatText", "hot_text", "hotText", "heat", "popularity_text", "read_count_text", "play_count_text", "hot_score", "popularity", "heat_value", "heat_num", "play_count", "watch_count", "read_count")) {
+                    val candidate = normalizeHeatText(src.opt(key))
+                    if (candidate.isNotEmpty()) { heat = candidate; break }
+                }
+            }
+            if (rating.isEmpty() || heat.isEmpty()) {
+                src.optJSONArray("sub_title_list")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val entry = arr.opt(i)
+                        val txt = cleanSearchTitle(when (entry) {
+                            is String -> entry
+                            is JSONObject -> entry.str("content").ifEmpty { entry.str("text") }
+                            else -> ""
+                        })
+                        if (rating.isEmpty()) {
+                            Regex("^(\\d+(?:\\.\\d+)?)\\s*分$").matchEntire(txt)?.let { rating = "${it.groupValues[1]}分" }
+                        }
+                        if (heat.isEmpty()) {
+                            val h = normalizeHeatText(txt)
+                            if (h.isNotEmpty()) heat = h
+                        }
+                    }
+                }
+            }
+        }
+        return listOf(rating, heat).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+
+    private fun isPlayableSearchVideo(item: JSONObject): Boolean {
+        val ct = if (item.has("content_type") && !item.isNull("content_type")) item.optInt("content_type", 1004) else 1004
+        if (ct != 1003 && ct != 1004) return false
+        val sid = item.str("series_id")
+        if (ct == 1003) {
+            val album = item.optJSONObject("album_info") ?: return false
+            val albumId = album.str("album_id_str").ifEmpty { album.str("album_id") }
+            return albumId.matches(Regex("\\d{1,30}")) && albumId == sid && album.optInt("episode_cnt", 0) > 0
+        }
+        return sid.isEmpty() || sid.matches(Regex("\\d{1,30}"))
     }
 
     private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage {
@@ -695,10 +886,12 @@ class ContentRepository(
             val cells=mutableListOf(cell)
             runCatching { JSONObject(cell.str("lynx_data")).optJSONArray("cell_data")?.objects() }.getOrNull()?.let { cells.addAll(it) }
             for(row in cells) {
-                val video=row.optJSONArray("video_data")?.objects()?.firstOrNull() ?: continue
-                val id=video.str("series_id").ifEmpty { row.str("book_id").ifEmpty { row.str("search_result_id") } }
-                val title=cleanSearchTitle(row.optJSONObject("search_high_light")?.optJSONObject("title")?.str("text").orEmpty().ifEmpty { video.str("title").ifEmpty { row.str("cell_name") } })
-                val count=video.optInt("episode_cnt")
+                val video=row.optJSONArray("video_data")?.objects()?.firstOrNull(::isPlayableSearchVideo) ?: continue
+                val isAlbum=video.optInt("content_type",1004)==1003
+                val album=if(isAlbum) video.optJSONObject("album_info") else null
+                val id=if(isAlbum && album!=null) album.str("album_id_str").ifEmpty { album.str("album_id") } else video.str("series_id").ifEmpty { row.str("book_id").ifEmpty { row.str("search_result_id") } }
+                val title=cleanSearchTitle(row.optJSONObject("search_high_light")?.optJSONObject("title")?.str("text").orEmpty().ifEmpty { album?.str("title").orEmpty() }.ifEmpty { video.str("title").ifEmpty { row.str("cell_name") } })
+                val count=album?.optInt("episode_cnt",0)?.takeIf { it>0 } ?: video.optInt("episode_cnt")
                 val vertical=if(video.has("vertical")) video.optBoolean("vertical") else null
                 val isLandscape=if(vertical!=null) !vertical else null
                 val detailObj=video.optJSONObject("video_detail")
@@ -711,10 +904,13 @@ class ContentRepository(
                         (0 until minOf(arr.length(),5)).mapNotNull { arr.optJSONObject(it)?.str("name")?.takeIf(String::isNotBlank) }.joinToString(" · ")
                     } else ""
                 }.getOrDefault("")
+                val epLabel=if(count>0) "全 $count 集" else video.str("rec_text")
+                val metric=extractRatingAndHeat(album, video, row)
+                val badge=listOf(epLabel, metric).filter { it.isNotBlank() }.joinToString(" · ")
                 list+=Series(
-                    id,title,normalizeCoverUrl(video.str("cover").ifEmpty { video.str("cover_url") }),
-                    cleanSearchTitle(video.str("video_desc").ifEmpty { detailObj?.str("series_intro").orEmpty() }),
-                    if(count>0) "全 $count 集" else video.str("rec_text"),
+                    id,title,normalizeCoverUrl(album?.str("cover").orEmpty().ifEmpty { video.str("cover").ifEmpty { video.str("cover_url") } }),
+                    cleanSearchTitle(album?.str("intro").orEmpty().ifEmpty { video.str("video_desc").ifEmpty { detailObj?.str("series_intro").orEmpty() } }),
+                    badge,
                     video.str("sub_title").ifEmpty { parsedTags },isAi=isAi,isLandscape=isLandscape
                 ).also(SeriesMediaTrait::recordSeriesMetadata)
             }

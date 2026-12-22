@@ -253,7 +253,7 @@ class ContentRepositoryTest {
             requests+=request
             JSONObject().put("code",0).put("search_tabs",JSONArray().put(searchTab(19,"999","修仙")
                 .put("search_id","comic-session").put("passback","comic-cursor").put("next_offset",25))).toString()
-        }
+        }.apply { parallelSearch = false }
         repo.search("修仙",1,ContentType.COMIC)
         repo.search("修仙",2,ContentType.COMIC)
         assertEquals("comic-session",requests[1].url.queryParameter("search_id"))
@@ -270,7 +270,7 @@ class ContentRepositoryTest {
             requests++
             JSONObject().put("code",0).put("search_tabs",JSONArray().put(searchTab(19,"999","修仙")
                 .put("search_id","session").put("passback","cursor"))).toString()
-        }
+        }.apply { parallelSearch = false }
         repo.search("修仙",1,ContentType.COMIC)
         now=300001L
         assertThrows(SearchSessionExpiredException::class.java) { repo.search("修仙",2,ContentType.COMIC) }
@@ -303,7 +303,7 @@ class ContentRepositoryTest {
             assertEquals("修仙",request.url.queryParameter("query"))
             JSONObject().put("code",0).put("search_tabs",JSONArray()
                 .put(searchTab(11,"111")).put(searchTab(19,"999","修仙"))).toString()
-        }
+        }.apply { parallelSearch = false }
         repo.search("修仙",1,ContentType.COMIC)
         assertEquals(listOf("999"),repo.search("修仙",2,ContentType.COMIC).items.map { it.id })
     }
@@ -347,7 +347,7 @@ class ContentRepositoryTest {
             paths+=request.url.encodedPath
             if(paths.size==1) throw IOException("offline")
             """<script>_ROUTER_DATA={"loaderData":{"search_page":{"searchList":[{"series_id":"456","series_name":"短剧"}]}}}};</script>"""
-        }
+        }.apply { parallelSearch = false }
         assertEquals("456",repo.search("短剧",1,ContentType.SHORT).items.single().id)
         assertEquals(2,paths.size)
     }

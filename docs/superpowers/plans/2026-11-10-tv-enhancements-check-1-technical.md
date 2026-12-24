@@ -1,4 +1,4 @@
-# 宏果tv 四大進階功能技術與安全檢核清單 (Technical & Security Check 1)
+# 宏果TV 四大進階功能技術與安全檢核清單 (Technical & Security Check 1)
 
 > **文件用途**：開發階段之程式碼審查（Code Review）、安全性邊界、記憶體控制與單元測試驗收標準。
 > **對應規格**：[`2026-11-10-tv-enhancements-sdd.md`](file:///home/lxon/Documents/Obsidian-Me/hongguoTV/docs/superpowers/specs/2026-11-10-tv-enhancements-sdd.md)

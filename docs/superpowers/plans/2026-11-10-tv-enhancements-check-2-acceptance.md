@@ -1,4 +1,4 @@
-# 宏果tv 四大進階功能實機遙控器與發布驗收清單 (TV UX & Release Check 2)
+# 宏果TV 四大進階功能實機遙控器與發布驗收清單 (TV UX & Release Check 2)
 
 > **文件用途**：Android TV 實機（`192.168.1.151:5555`）遙控器方向鍵（D-pad）操作流暢度、視覺排版與遠端 OTA 升級驗收標準。
 > **對應規格**：[`2026-11-10-tv-enhancements-sdd.md`](file:///home/lxon/Documents/Obsidian-Me/hongguoTV/docs/superpowers/specs/2026-11-10-tv-enhancements-sdd.md)

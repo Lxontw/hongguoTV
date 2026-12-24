@@ -98,7 +98,11 @@ internal class OverseasRepository(http: OkHttpClient, private val source: MediaS
         if (reel && page > 1) return CatalogPage(emptyList(), false)
         val encoded = Signer.encode(keyword)
         val props = request(if (reel) "/search?keywords=$encoded" else "/search?searchValue=$encoded&page=$page")
-        return if (reel) catalog(rows(props, "books")) else dramaPage(props, page, "totalPage")
+        val result = if (reel) catalog(rows(props, "books")) else dramaPage(props, page, "totalPage")
+        if (reel && result.items.isEmpty() && Regex("[\\u4e00-\\u9fff]").containsMatchIn(keyword)) {
+            fail("为英文海外站，未找到中文结果，建议改用英文剧名或关键词搜索")
+        }
+        return result
     }
     private fun parts(id: String, episode: Boolean = false): List<String> {
         val parts = id.split(':')

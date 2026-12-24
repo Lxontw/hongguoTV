@@ -417,7 +417,8 @@ class MainActivity: Activity() {
                     selectedGenreId=""; availableGenres=emptyList()
                     for(index in 0..1) { tabState.remove(index); tabFocus.remove(index) }
                 }
-                anchor.text="默认片源平台  ·  ${library.mediaSource.label}"
+                if(anchor.tag=="settings-pill") anchor.text="${library.mediaSource.label} ›"
+                else anchor.text="默认片源平台  ·  ${library.mediaSource.label}"
             } else {
                 switchMediaSource(target)
             }
@@ -454,10 +455,17 @@ class MainActivity: Activity() {
         val top=row().apply { setPadding(0,0,0,dp(8)) }
         val brand=row()
         brand.addView(ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_icon) },lp(dp(34),dp(34)).apply { rightMargin=dp(9) })
-        brand.addView(text("宏果tv",22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
+        brand.addView(text("宏果TV",22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
         top.addView(brand,lp(dp(136),dp(44)))
-        listOf("首页","搜索","排行榜","收藏","最近观看","设置").forEachIndexed { index,label ->
-            val displayLabel=if(index==5 && updater.hasUpdate) "设置 · 有新版" else label
+        listOf(
+            UiText.t("首頁","首页"),
+            UiText.t("搜尋","搜索"),
+            UiText.t("排行榜","排行榜"),
+            UiText.t("收藏","收藏"),
+            UiText.t("最近觀看","最近观看"),
+            UiText.t("設定","设置")
+        ).forEachIndexed { index,label ->
+            val displayLabel=if(index==5 && updater.hasUpdate) UiText.t("設定 · 有新版","设置 · 有新版") else label
             val item=addButton(top,displayLabel,index==tab) { switchTab(index) }
             fun paint(focused: Boolean) {
                 item.setTextColor(if(focused) bg else if(index==tab) accent else muted)
@@ -476,11 +484,11 @@ class MainActivity: Activity() {
             val types=row().apply { setPadding(0,dp(8),0,dp(6)) }
             if(!inlineHomeFilters()) types.addView(text("片库",12f,muted),lp(dp(42),-2))
             ContentType.entries.forEach { type ->
-                typeButtons[type]=addButton(types,type.label,library.contentType==type) { switchContentType(type) }
+                typeButtons[type]=addButton(types,UiText.contentType(type.storedValue),library.contentType==type) { switchContentType(type) }
                     .apply { isSelected=library.contentType==type; nextFocusUpId=nav[tab].id }
             }
             lateinit var srcBtn: TextView
-            srcBtn=addButton(types,"片源：${library.mediaSource.label}",library.mediaSource!=MediaSource.HONGGUO) { showSourcePicker(srcBtn,false) }
+            srcBtn=addButton(types,UiText.t("片源：","片源：")+UiText.sourceLabel(library.mediaSource.storedValue,library.mediaSource.label),library.mediaSource!=MediaSource.HONGGUO) { showSourcePicker(srcBtn,false) }
                 .apply { nextFocusUpId=nav[tab].id }
             sourceButton=srcBtn
             if(inlineHomeFilters()) {
@@ -527,7 +535,7 @@ class MainActivity: Activity() {
             val searchRow=row()
             val input=EditText(this).apply {
                 id=View.generateViewId()
-                hint="输入${library.contentType.label}名称或关键词（支持繁简体）"
+                hint=UiText.t("輸入${UiText.contentType(library.contentType.storedValue)}名稱或關鍵字（支援繁簡體）","输入${library.contentType.label}名称或关键词（支持繁简体）")
                 setText(query)
                 textSize=16f
                 setTextColor(white)
@@ -540,19 +548,19 @@ class MainActivity: Activity() {
             searchRow.addView(input,lp(0,dp(45)).apply { weight=1f; rightMargin=dp(10) })
             fun search() { val next=input.text.toString().trim(); if(next.isBlank()) { input.requestFocus(); return }; runSearch(next) }
             searchInput=input
-            searchButton=addButton(searchRow,"搜索") { search() }
+            searchButton=addButton(searchRow,UiText.t("搜尋","搜索")) { search() }
             input.nextFocusUpId=typeButtons.getValue(library.contentType).id
             searchButton?.nextFocusUpId=input.nextFocusUpId
             if(query.isNotBlank()) {
-                val clearBtn=addButton(searchRow,"清空") { query=""; input.setText(""); showCatalog() }
+                val clearBtn=addButton(searchRow,UiText.t("清空","清空")) { query=""; input.setText(""); showCatalog() }
                 clearBtn.nextFocusUpId=input.nextFocusUpId
                 searchActions.add(clearBtn)
             }
             lateinit var recent: TextView
-            recent=addButton(searchRow,"历史") { showSearchHistory(recent) }
+            recent=addButton(searchRow,UiText.t("歷史","历史")) { showSearchHistory(recent) }
             recent.nextFocusUpId=input.nextFocusUpId
             lateinit var phone: TextView
-            phone=addButton(searchRow,"手机输入") { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken,0); tvTools.phoneInput(phone) { runSearch(it) } }
+            phone=addButton(searchRow,UiText.t("手機輸入","手机输入")) { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken,0); tvTools.phoneInput(phone) { runSearch(it) } }
             phone.nextFocusUpId=input.nextFocusUpId
             searchActions.addAll(listOf(recent,phone))
             typeButtons.values.forEach { it.nextFocusDownId=input.id }
@@ -569,7 +577,7 @@ class MainActivity: Activity() {
                         setPadding(0, dp(6), 0, dp(2))
                     }
                     val recentChips = row()
-                    recentChips.addView(text("最近搜索：", 13f, muted).apply { setPadding(0, dp(6), dp(6), dp(6)) })
+                    recentChips.addView(text(UiText.t("最近搜尋：","最近搜索："), 13f, muted).apply { setPadding(0, dp(6), dp(6), dp(6)) })
                     recentSearches.forEach { entry ->
                         addButton(recentChips, entry.query) { runSearch(entry.query, entry.type) }.apply {
                             textSize = 13f
@@ -648,7 +656,15 @@ class MainActivity: Activity() {
                 val result=when(requestTab) {
                     0 -> repository.home(requestPage,requestType,requestGenre,requestSource)
                     2 -> repository.comicRanking(requestPage)
-                    else -> repository.search(requestQuery,requestPage,requestType,requestSource)
+                    else -> {
+                        val remote=repository.search(requestQuery,requestPage,requestType,requestSource)
+                        if(requestTab==1 && requestPage==1 && requestSource==MediaSource.HONGGUO) {
+                            val localPool=(library.favorites()+library.history().map { it.series }+library.cachedHome(ContentType.SHORT)?.items.orEmpty()+library.cachedHome(ContentType.COMIC)?.items.orEmpty()).distinctBy { it.id }
+                            val localHits=repository.fuzzyMatchLocal(requestQuery,localPool)
+                            val merged=if(localHits.isEmpty()) remote.items else repository.rankSearchResults(remote.items+localHits,ChineseConverter.toSimplified(requestQuery).trim().ifEmpty { requestQuery })
+                            remote.copy(items=merged)
+                        } else remote
+                    }
                 }
                 result
             }, { result ->
@@ -895,26 +911,55 @@ class MainActivity: Activity() {
             favoriteBadges[changedId]?.text=library.favoriteLabel(changedId)
         }
     }
+    private fun copyTitleToClipboard(title: String) {
+        runCatching {
+            val clipboard=getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("宏果TV 剧名", title))
+        }
+    }
+    private fun copyAndSearchTitle(rawTitle: String, autoSearch: Boolean) {
+        val target=if(autoSearch) SeriesSeasons.base(rawTitle).ifBlank { rawTitle.trim() } else rawTitle.trim()
+        if(target.isEmpty()) return
+        copyTitleToClipboard(target)
+        if(autoSearch) {
+            Toast.makeText(this,UiText.t("已複製「$target」並搜尋","已复制「$target」并搜索"),Toast.LENGTH_SHORT).show()
+            runSearch(target,library.contentType)
+        } else {
+            query=target; tab=1; page=1; catalogFocus=""
+            Toast.makeText(this,UiText.t("已複製到搜尋框，可用遙控器修改","已复制到搜索框，可用遥控器修改"),Toast.LENGTH_SHORT).show()
+            showCatalog(false)
+            main.post { searchInput?.requestFocus() }
+        }
+    }
     private fun quickActions(series: Series,anchor: View) {
-        val labels=mutableListOf(if(library.progress(series.id)!=null) "继续观看" else "直接播放",
-            if(library.favorite(series.id)) "取消收藏" else "收藏这部剧",
-            if(library.queued(series.id)) "移出稍后看" else "加入稍后看","查看剧集详情")
-        if(tab==0) labels+="不在热门推荐中显示"
-        if(tab==4) labels+="管理观看记录"
+        val labels=mutableListOf(
+            if(library.progress(series.id)!=null) UiText.t("繼續觀看","继续观看") else UiText.t("直接播放","直接播放"),
+            if(library.favorite(series.id)) UiText.t("取消收藏","取消收藏") else UiText.t("收藏這部劇","收藏这部剧"),
+            if(library.queued(series.id)) UiText.t("移出稍後看","移出稍后看") else UiText.t("加入稍後看","加入稍后看"),
+            UiText.t("查看劇集詳情","查看剧集详情"),
+            UiText.t("搜同系列（免打字）","搜同系列（免打字）"))
+        if(tab==0) labels+=UiText.t("不在熱門推薦中顯示","不在热门推荐中显示")
+        if(tab==4) labels+=UiText.t("管理觀看紀錄","管理观看记录")
         tvTools.choose(series.title,labels,anchor,{ choice ->
             when(choice) {
                 0 -> openDetail(series,true)
                 1 -> { val added=library.toggle(series); Toast.makeText(this,if(added) "已收藏" else "已取消收藏",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,!added && (tab==3 || collection=="updates")); if(added) favoriteMonitor.check() }
                 2 -> { val added=library.toggleLater(series); Toast.makeText(this,if(added) "已加入稍后看" else "已移出稍后看",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,!added && collection=="later") }
                 3 -> openDetail(series)
-                4 -> if(tab==4) manageHistory(series,anchor) else { library.hide(series.id); Toast.makeText(this,"已隐藏热门推荐，可在设置中恢复",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,true) }
+                4 -> copyAndSearchTitle(series.title,true)
+                5 -> if(tab==4) manageHistory(series,anchor) else { library.hide(series.id); Toast.makeText(this,"已隐藏热门推荐，可在设置中恢复",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,true) }
             }
         })
     }
-    private fun settingsUpdateLabel() = if (updater.hasUpdate) "检查更新  ·  发现新版 ${updater.availableVersionName ?: ""}（当前 v${BuildConfig.VERSION_NAME}）" else "检查更新  ·  当前版本 v${BuildConfig.VERSION_NAME}"
+    private fun settingsUpdateLabel() = if (updater.hasUpdate) UiText.t("發現新版 ${updater.availableVersionName ?: ""}","发现新版 ${updater.availableVersionName ?: ""}") else UiText.t("v${BuildConfig.VERSION_NAME} 最新","v${BuildConfig.VERSION_NAME} 最新")
     private fun refreshUpdateLabels() {
-        (nav.getOrNull(5) as? TextView)?.text = if (updater.hasUpdate) "设置 · 有新版" else "设置"
-        settingsUpdateButton?.text = settingsUpdateLabel()
+        (nav.getOrNull(5) as? TextView)?.text = if (updater.hasUpdate) UiText.t("設定 · 有新版","设置 · 有新版") else UiText.t("設定","设置")
+        settingsUpdateButton?.let { pill ->
+            pill.text = settingsUpdateLabel()
+            pill.background = TvStyle.badge(this, if (updater.hasUpdate) accent else Color.rgb(34, 44, 58), radius = 12,
+                border = if (updater.hasUpdate) Color.TRANSPARENT else TvStyle.outline, strokeDp = 1f)
+            pill.setTextColor(if (updater.hasUpdate) Color.rgb(20, 16, 14) else muted)
+        }
     }
     private fun refreshFavoriteLabels() {
         if(screen!="catalog" || !library.isLoaded) return
@@ -934,109 +979,244 @@ class MainActivity: Activity() {
         }
     }
     private fun settings(parent: LinearLayout) {
-        parent.addView(text("按你的习惯播放",25f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL); setPadding(0,dp(15),0,dp(7)) })
-        parent.addView(text("偏好自动保存，下一部剧继续使用。",13f,muted).apply { setPadding(0,0,0,dp(18)) })
-        val groups=row().apply { gravity=Gravity.TOP }
-        val playback=column(); val device=column()
-        listOf(playback,device).forEachIndexed { i,group ->
-            group.setPadding(dp(16),dp(16),dp(16),dp(16)); group.background=rounded(surface)
-            groups.addView(group,lp(0,-2).apply { weight=1f; if(i==0) rightMargin=dp(16) })
+        val header = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(10))
         }
-        parent.addView(groups)
-        fun heading(group: LinearLayout,title: String,subtitle: String) {
-            group.addView(text(title,18f).apply { setTypeface(null,Typeface.BOLD) })
-            group.addView(text(subtitle,12f,muted).apply { setPadding(0,dp(5),0,dp(15)) })
+        val accentBar = View(this).apply { background = TvStyle.badge(this@MainActivity, accent, radius = 3) }
+        header.addView(accentBar, lp(dp(4), dp(22)).apply { rightMargin = dp(10) })
+        val titleCol = column().apply {
+            addView(text(UiText.t("設定","设置"), 22f, white).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
+            addView(text(UiText.t("偏好自動儲存於本機，下一部劇繼續沿用","偏好自动保存于本机，下一部剧继续沿用"), 11f, muted).apply { setPadding(0, dp(1), 0, 0) })
         }
-        fun setting(group: LinearLayout,label: String,action: ()->Unit): TextView {
-            val view=button(label,onClick=action).apply {
-                gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
-                background=rounded(bg)
-                setOnFocusChangeListener { _,focused -> background=rounded(if(focused) TvStyle.raised else bg,if(focused) accent else Color.TRANSPARENT) }
+        header.addView(titleCol, lp(0, -2).apply { weight = 1f })
+        val versionBadge = text("宏果TV  v${BuildConfig.VERSION_NAME}", 11f, Color.rgb(226, 232, 240)).apply {
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            background = TvStyle.badge(this@MainActivity, surface, radius = 14, border = TvStyle.outline, strokeDp = 1f)
+        }
+        header.addView(versionBadge, lp(-2, -2))
+        parent.addView(header)
+
+        val grid = row().apply { gravity = Gravity.TOP }
+        val leftCol = column()
+        val rightCol = column()
+        grid.addView(leftCol, lp(0, -2).apply { weight = 1f; rightMargin = dp(14) })
+        grid.addView(rightCol, lp(0, -2).apply { weight = 1f })
+        parent.addView(grid)
+
+        fun sectionCard(col: LinearLayout, title: String, subtitle: String, isLast: Boolean = false): LinearLayout {
+            val card = column().apply {
+                setPadding(dp(14), dp(10), dp(14), dp(6))
+                background = TvStyle.shape(this@MainActivity, surface, TvStyle.outline, radius = 12)
             }
-            group.addView(view,lp(-1,-2).apply { bottomMargin=dp(8) })
-            return view
+            val headRow = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), 0, dp(2), dp(7))
+            }
+            headRow.addView(text(title, 14f, white).apply { setTypeface(null, Typeface.BOLD) }, lp(0, -2).apply { weight = 1f })
+            headRow.addView(text(subtitle, 10f, muted))
+            card.addView(headRow)
+            col.addView(card, lp(-1, -2).apply { if (!isLast) bottomMargin = dp(10) })
+            return card
         }
-        heading(playback,"播放偏好","所有剧集共用，播放中也可调整")
-        heading(device,"片单与设备","保管记录，保持应用更新")
-        lateinit var qualityButton: TextView
-        qualityButton=setting(playback,"默认清晰度  ·  ${library.maxQuality}P") { showQualityPicker(qualityButton,false) }
-        lateinit var defaultSpeed: TextView
-        defaultSpeed=setting(playback,"默认倍速  ·  ${PlaybackSpeed.label(library.playbackSpeed)}") { showSpeedPicker(defaultSpeed,false) }
-        lateinit var frame: TextView
-        frame=setting(playback,"画面模式  ·  ${library.frameMode.label}") { showFramePicker(frame,false) }
-        lateinit var autoNextButton: TextView
-        autoNextButton=setting(playback,"自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}") {
-            library.autoNext=!library.autoNext
-            autoNextButton.text="自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}"
+
+        fun stylePill(pill: TextView, active: Boolean, emphasis: Boolean = false) {
+            val bgColor = when {
+                emphasis -> accent
+                active -> Color.argb(46, 255, 137, 100)
+                else -> Color.rgb(34, 44, 58)
+            }
+            val borderColor = when {
+                emphasis -> Color.TRANSPARENT
+                active -> Color.argb(140, 255, 137, 100)
+                else -> TvStyle.outline
+            }
+            val txtColor = when {
+                emphasis -> Color.rgb(20, 16, 14)
+                active -> Color.rgb(255, 184, 160)
+                else -> Color.rgb(203, 213, 225)
+            }
+            pill.background = TvStyle.badge(this, bgColor, radius = 12, border = borderColor, strokeDp = 1f)
+            pill.setTextColor(txtColor)
         }
-        lateinit var seamlessNextButton: TextView
-        seamlessNextButton=setting(playback,"无缝换集  ·  ${if(library.seamlessNext) "开启" else "关闭"}") {
-            library.seamlessNext=!library.seamlessNext
-            seamlessNextButton.text="无缝换集  ·  ${if(library.seamlessNext) "开启" else "关闭"}"
+
+        data class SettingTile(val row: LinearLayout, val pill: TextView)
+
+        fun settingTile(
+            card: LinearLayout,
+            title: String,
+            desc: String,
+            pillText: String,
+            active: Boolean = false,
+            emphasis: Boolean = false,
+            onClick: (TextView) -> Unit
+        ): SettingTile {
+            val tile = row().apply {
+                id = View.generateViewId()
+                gravity = Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isClickable = true
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = TvStyle.shape(this@MainActivity, Color.rgb(16, 21, 29), Color.argb(70, 43, 55, 70), radius = 9)
+            }
+            val labelCol = column().apply {
+                addView(text(title, 13f, white).apply { setTypeface(null, Typeface.BOLD); maxLines = 1 })
+                addView(text(desc, 10f, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(1), 0, 0) })
+            }
+            tile.addView(labelCol, lp(0, -2).apply { weight = 1f; rightMargin = dp(10) })
+            val pill = text(pillText, 11f).apply {
+                tag = "settings-pill"
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+                gravity = Gravity.CENTER
+            }
+            stylePill(pill, active, emphasis)
+            tile.addView(pill, lp(-2, -2))
+            tile.setOnClickListener { onClick(pill) }
+            tile.setOnFocusChangeListener { _, focused ->
+                tile.background = TvStyle.shape(
+                    this@MainActivity,
+                    if (focused) TvStyle.raised else Color.rgb(16, 21, 29),
+                    if (focused) accent else Color.argb(70, 43, 55, 70),
+                    radius = 9
+                )
+            }
+            card.addView(tile, lp(-1, -2).apply { bottomMargin = dp(5) })
+            return SettingTile(tile, pill)
         }
-        lateinit var danmakuButton: TextView
-        danmakuButton=setting(playback,"时间轴弹幕  ·  ${if(library.danmakuEnabled) "开启" else "关闭"}") {
-            library.danmakuEnabled=!library.danmakuEnabled
-            danmakuButton.text="时间轴弹幕  ·  ${if(library.danmakuEnabled) "开启" else "关闭"}"
+
+        val playbackCard = sectionCard(leftCol, UiText.t("播放與畫質","播放与画质"), UiText.t("全域預設 · 播放中可隨時調整","全局默认 · 播放中可随时改"))
+        val behaviorCard = sectionCard(leftCol, UiText.t("連播與互動","连播与互动"), UiText.t("開關即時生效","开关即时生效"), isLast = true)
+        val networkCard = sectionCard(rightCol, UiText.t("片源與網路","片源与网络"), UiText.t("切換入口與連線方式","切换入口与连接方式"))
+        val appCard = sectionCard(rightCol, UiText.t("應用與資料","应用与数据"), UiText.t("語言、更新與本機紀錄","语言、更新与本机记录"), isLast = true)
+
+        val qualityTile = settingTile(playbackCard, UiText.t("預設清晰度","默认清晰度"), UiText.t("優先選擇的最高畫質","优先选择的最高画质"), "${library.maxQuality}P ›") { pill ->
+            showQualityPicker(pill, false)
         }
-        lateinit var sourceSettingButton: TextView
-        sourceSettingButton=setting(playback,"默认片源平台  ·  ${library.mediaSource.label}") {
-            showSourcePicker(sourceSettingButton, true)
+        val speedTile = settingTile(playbackCard, UiText.t("預設倍速","默认倍速"), UiText.t("所有劇集開播時的播放速度","所有剧集开播时的播放速度"), "${PlaybackSpeed.label(library.playbackSpeed)} ›") { pill ->
+            showSpeedPicker(pill, false)
         }
-        lateinit var sourceVisibilityButton: TextView
-        sourceVisibilityButton=setting(playback,"片源开关管理") {
-            fun chooseSource(selectedIndex: Int=0) {
-                val sources=MediaSource.entries
-                val labels=sources.map { "${it.label}  ·  " + when {
-                    it==MediaSource.HONGGUO -> "始终开启"
-                    it in library.enabledSources -> "开启"
-                    else -> "关闭"
-                } }
-                tvTools.choose("片源开关（红果始终开启）",labels,sourceVisibilityButton,{ idx ->
-                    val source=sources.getOrNull(idx) ?: return@choose
-                    if(source!=MediaSource.HONGGUO) {
-                        library.setSourceEnabled(source,source !in library.enabledSources)
-                        selectedGenreId=""; availableGenres=emptyList()
+        val frameTile = settingTile(playbackCard, UiText.t("畫面模式","画面模式"), UiText.t("維持比例或等比填滿螢幕","适应比例或等比铺满屏幕"), "${UiText.frameModeLabel(library.frameMode.name, library.frameMode.label)} ›") { pill ->
+            showFramePicker(pill, false)
+        }
+
+        val autoNextTile = settingTile(
+            behaviorCard, UiText.t("自動連播","自动连播"), UiText.t("本集結束後自動播放下一集","本集结束后自动播放下一集"),
+            if (library.autoNext) UiText.t("已開啟","已开启") else UiText.t("已關閉","已关闭"), active = library.autoNext
+        ) { pill ->
+            library.autoNext = !library.autoNext
+            pill.text = if (library.autoNext) UiText.t("已開啟","已开启") else UiText.t("已關閉","已关闭")
+            stylePill(pill, library.autoNext)
+        }
+        val seamlessTile = settingTile(
+            behaviorCard, UiText.t("無縫換集","无缝换集"), UiText.t("提前預載下一集減少等待","提前预加载下一集减少等待"),
+            if (library.seamlessNext) UiText.t("已開啟","已开启") else UiText.t("已關閉","已关闭"), active = library.seamlessNext
+        ) { pill ->
+            library.seamlessNext = !library.seamlessNext
+            pill.text = if (library.seamlessNext) UiText.t("已開啟","已开启") else UiText.t("已關閉","已关闭")
+            stylePill(pill, library.seamlessNext)
+        }
+        val danmakuTile = settingTile(
+            behaviorCard, UiText.t("時間軸彈幕","时间轴弹幕"), UiText.t("播放時顯示觀眾彈幕","播放时显示观众弹幕"),
+            if (library.danmakuEnabled) UiText.t("已開啟","已开启") else UiText.t("已關閉","已关闭"), active = library.danmakuEnabled
+        ) { pill ->
+            library.danmakuEnabled = !library.danmakuEnabled
+            pill.text = if (library.danmakuEnabled) UiText.t("已開啟","已开启") else UiText.t("已關閉","已关闭")
+            stylePill(pill, library.danmakuEnabled)
+        }
+
+        val sourceTile = settingTile(networkCard, UiText.t("預設片源平台","默认片源平台"), UiText.t("啟動首頁時載入的內容來源","启动首页时加载的内容源"), "${UiText.sourceLabel(library.mediaSource.storedValue, library.mediaSource.label)} ›") { pill ->
+            showSourcePicker(pill, true)
+        }
+        lateinit var sourceManageTile: SettingTile
+        sourceManageTile = settingTile(
+            networkCard, UiText.t("片源開關管理","片源开关管理"), UiText.t("管理顯示的片源（紅果固定開啟）","管理显示的片源（红果始终开启）"),
+            "${library.enabledSources.size} / ${MediaSource.entries.size} ${UiText.t("開啟","开启")} ›"
+        ) { pill ->
+            fun chooseSource(selectedIndex: Int = 0) {
+                val sources = MediaSource.entries
+                val labels = sources.map {
+                    "${UiText.sourceLabel(it.storedValue, it.label)}  ·  " + when {
+                        it == MediaSource.HONGGUO -> UiText.t("固定開啟","始终开启")
+                        it in library.enabledSources -> UiText.t("開啟","开启")
+                        else -> UiText.t("關閉","关闭")
+                    }
+                }
+                tvTools.choose(UiText.t("片源開關（紅果固定開啟）","片源开关（红果始终开启）"), labels, sourceManageTile.row, { idx ->
+                    val source = sources.getOrNull(idx) ?: return@choose
+                    if (source != MediaSource.HONGGUO) {
+                        library.setSourceEnabled(source, source !in library.enabledSources)
+                        selectedGenreId = ""; availableGenres = emptyList()
                         tabState.clear(); tabFocus.clear()
                         releaseCatalogViews()
-                        page=1; catalog=emptyList(); hasMore=false; ranking=null; catalogFocus=""; homePosition=null
-                        sourceSettingButton.text="默认片源平台  ·  ${library.mediaSource.label}"
+                        page = 1; catalog = emptyList(); hasMore = false; ranking = null; catalogFocus = ""; homePosition = null
+                        sourceTile.pill.text = "${UiText.sourceLabel(library.mediaSource.storedValue, library.mediaSource.label)} ›"
+                        pill.text = "${library.enabledSources.size} / ${MediaSource.entries.size} ${UiText.t("開啟","开启")} ›"
                     }
-                    main.post { if(screen=="catalog" && tab==5) chooseSource(idx) }
-                }, selectedIndex=selectedIndex)
+                    main.post { if (screen == "catalog" && tab == 5) chooseSource(idx) }
+                }, selectedIndex = selectedIndex)
             }
             chooseSource()
         }
-        lateinit var updates: TextView
-        updates=setting(device,settingsUpdateLabel()) { updater.show(updates) }
-        settingsUpdateButton=updates
-        lateinit var backup: TextView
-        backup=setting(device,"手机备份与恢复") {
+        val egressTile = settingTile(
+            networkCard, UiText.t("網路出口","网络出口"), UiText.t("IPv6 不通導致逾時時改用僅 IPv4","半残 IPv6 导致超时时改用仅 IPv4"),
+            if (library.ipv4Only) UiText.t("僅 IPv4","仅 IPv4") else UiText.t("自動","自动"), active = library.ipv4Only
+        ) { pill ->
+            library.ipv4Only = !library.ipv4Only
+            pill.text = if (library.ipv4Only) UiText.t("僅 IPv4","仅 IPv4") else UiText.t("自動","自动")
+            stylePill(pill, library.ipv4Only)
+            Toast.makeText(this, if (library.ipv4Only) UiText.t("已切換為僅 IPv4 出口","已切换为仅 IPv4 出口") else UiText.t("已恢復自動網路出口","已恢复自动网络出口"), Toast.LENGTH_SHORT).show()
+        }
+
+        val langTile = settingTile(
+            appCard, UiText.t("介面語言","界面语言"), UiText.t("預設台灣正體中文，可隨時切換簡體","默认台湾正体中文，可随时切换简体"),
+            if (library.traditionalUi) "正體中文" else "简体中文", active = library.traditionalUi
+        ) {
+            library.traditionalUi = !library.traditionalUi
+            showCatalog(focusNav = false)
+            main.post { Toast.makeText(this, if (library.traditionalUi) "已切換為正體中文" else "已切换为简体中文", Toast.LENGTH_SHORT).show() }
+        }
+        lateinit var updatesTile: SettingTile
+        updatesTile = settingTile(
+            appCard, UiText.t("檢查更新","检查更新"), UiText.t("檢查並安裝 宏果TV 新版本","检查并安装 宏果TV 新版本"),
+            settingsUpdateLabel(), emphasis = updater.hasUpdate
+        ) { updater.show(updatesTile.row) }
+        settingsUpdateButton = updatesTile.pill
+
+        lateinit var backupTile: SettingTile
+        backupTile = settingTile(appCard, UiText.t("手機備份與還原","手机备份与恢复"), UiText.t("掃碼匯出或合併收藏與觀看進度","扫码导出或合并收藏与观看进度"), UiText.t("掃碼 ›","扫码 ›")) {
             runCatching { LibraryBackup.encode(library.snapshot()) }.onSuccess { encoded ->
-                tvTools.libraryTransfer(encoded,backup) { data,restoreSettings ->
-                    favoriteMonitor.stop(); library.restore(data,restoreSettings)
-                    tabState.clear(); tabFocus.clear(); catalogFocus=""; page=1
+                tvTools.libraryTransfer(encoded, backupTile.row) { data, restoreSettings ->
+                    favoriteMonitor.stop(); library.restore(data, restoreSettings)
+                    tabState.clear(); tabFocus.clear(); catalogFocus = ""; page = 1
                     showCatalog(); favoriteMonitor.check()
-                    Toast.makeText(this,"记录已合并恢复",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, UiText.t("紀錄已合併還原","记录已合并恢复"), Toast.LENGTH_LONG).show()
                 }
-            }.onFailure { tvTools.info("无法生成备份","本机记录暂时无法导出，请重试。",backup) }
+            }.onFailure { tvTools.info(UiText.t("無法產生備份","无法生成备份"), UiText.t("本機紀錄暫時無法匯出，請重試。","本机记录暂时无法导出，请重试。"), backupTile.row) }
         }
-        lateinit var hidden: TextView
-        hidden=setting(device,"恢复隐藏推荐  ·  ${library.hidden().size} 部") {
-            library.unhideAll(); hidden.text="恢复隐藏推荐  ·  0 部"; Toast.makeText(this,"热门推荐已恢复",Toast.LENGTH_SHORT).show()
+        val hiddenTile = settingTile(
+            appCard, UiText.t("恢復隱藏推薦","恢复隐藏推荐"), UiText.t("重新顯示在首頁隱藏的短劇","重新显示在首页隐藏的短剧"),
+            "${library.hidden().size} ${UiText.t("部","部")} ›"
+        ) { pill ->
+            library.unhideAll()
+            pill.text = "0 ${UiText.t("部","部")} ›"
+            Toast.makeText(this, UiText.t("熱門推薦已恢復","热门推荐已恢复"), Toast.LENGTH_SHORT).show()
         }
-        val license=setting(device,"开源许可") {
-            AlertDialog.Builder(this).setTitle("开源许可").setMessage("本原生版以 GPL-3.0 发布。\n内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：Lxontw/hongguoTV。").setPositiveButton("关闭",null).show()
+        settingTile(appCard, UiText.t("開源授權","开源许可"), UiText.t("檢視第三方元件與授權說明","查看第三方组件与授权说明"), "GPL-3.0 ›") {
+            AlertDialog.Builder(this).setTitle(UiText.t("開源授權","开源许可")).setMessage("本原生版以 GPL-3.0 發布。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整原始碼與授權見 GitHub：Lxontw/hongguoTV。").setPositiveButton(UiText.t("關閉","关闭"), null).show()
+        }.let { licenseTile ->
+            val left = listOf(qualityTile.row, speedTile.row, frameTile.row, autoNextTile.row, seamlessTile.row, danmakuTile.row)
+            val right = listOf(sourceTile.row, sourceManageTile.row, egressTile.row, langTile.row, updatesTile.row, backupTile.row, hiddenTile.row, licenseTile.row)
+            listOf(left, right).forEach { items ->
+                items.forEachIndexed { index, view ->
+                    view.nextFocusUpId = items.getOrNull(index - 1)?.id ?: nav[tab].id
+                    view.nextFocusDownId = items.getOrNull(index + 1)?.id ?: view.id
+                }
+            }
+            left.forEachIndexed { i, v -> v.nextFocusLeftId = v.id; v.nextFocusRightId = right.getOrNull(i)?.id ?: right.last().id }
+            right.forEachIndexed { i, v -> v.nextFocusLeftId = left.getOrNull(i)?.id ?: left.last().id; v.nextFocusRightId = v.id }
+            nav.forEachIndexed { idx, v -> v.nextFocusDownId = if (idx == 5) sourceTile.row.id else qualityTile.row.id }
         }
-        val left=listOf(qualityButton,defaultSpeed,frame,autoNextButton,seamlessNextButton,danmakuButton,sourceSettingButton,sourceVisibilityButton); val right=listOf(updates,backup,hidden,license)
-        listOf(left,right).forEach { items -> items.forEachIndexed { index,view ->
-            view.nextFocusUpId=items.getOrNull(index-1)?.id ?: nav[tab].id
-            view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
-        } }
-        left.forEachIndexed { i,v -> v.nextFocusLeftId=v.id; v.nextFocusRightId=right.getOrNull(i)?.id ?: right.last().id }
-        right.forEachIndexed { i,v -> v.nextFocusLeftId=left.getOrNull(i)?.id ?: left.last().id; v.nextFocusRightId=v.id }
-        nav.forEachIndexed { idx,v -> v.nextFocusDownId=if(idx==5) updates.id else qualityButton.id }
-        parent.addView(text("宏果tv  /  ${BuildConfig.VERSION_NAME}    ·    收藏与进度保存在本机",12f,muted).apply { setPadding(dp(2),dp(18),0,dp(10)) })
         nav[tab].requestFocus()
     }
     private fun runSearch(value: String,type: ContentType=library.contentType) {
@@ -1165,19 +1345,25 @@ class MainActivity: Activity() {
         val resumeIndex=progress?.let { data.episodes.indexOf(it.episodeId).takeIf { n -> n>=0 } } ?: 0
         val resumePosition=progress?.takeIf { !it.completed && resumeIndex==it.episodeIndex }?.position ?: 0
         val watched=library.watched(data.series.id)
-        val play=addButton(actions,if(watched) "重新观看" else if(progress!=null && !progress.completed) "继续第 ${resumeIndex+1} 集" else "开始观看") { playEpisode(if(watched) 0 else if(progress?.completed==true) (resumeIndex+1).coerceAtMost(data.episodes.lastIndex) else resumeIndex,if(watched) 0 else resumePosition) }
+        val play=addButton(actions,if(watched) UiText.t("重新觀看","重新观看") else if(progress!=null && !progress.completed) UiText.t("繼續第 ${resumeIndex+1} 集","继续第 ${resumeIndex+1} 集") else UiText.t("開始觀看","开始观看")) { playEpisode(if(watched) 0 else if(progress?.completed==true) (resumeIndex+1).coerceAtMost(data.episodes.lastIndex) else resumeIndex,if(watched) 0 else resumePosition) }
         lateinit var favorite: TextView
-        favorite=addButton(actions,if(library.favorite(data.series.id)) "已收藏" else "收藏") {
+        favorite=addButton(actions,if(library.favorite(data.series.id)) UiText.t("已收藏","已收藏") else UiText.t("收藏","收藏")) {
             favoriteMonitor.stop()
             val saved=library.toggle(data.series)
             if(saved) library.observeFavorite(data.series.id,data.episodes.size,System.currentTimeMillis(),acknowledge=true)
-            favorite.text=if(saved) "已收藏" else "收藏"
+            favorite.text=if(saved) UiText.t("已收藏","已收藏") else UiText.t("收藏","收藏")
+        }
+        val searchSeriesBtn=addButton(actions,UiText.t("搜同系列","搜同系列")) {
+            copyAndSearchTitle(data.series.title,true)
+        }
+        val copyTitleBtn=addButton(actions,UiText.t("複製劇名","复制剧名")) {
+            copyAndSearchTitle(data.series.title,false)
         }
         lateinit var synopsisButton: TextView
-        synopsisButton=addButton(actions,if(synopsisExpanded) "收起简介" else "完整简介") {
+        synopsisButton=addButton(actions,if(synopsisExpanded) UiText.t("收起簡介","收起简介") else UiText.t("完整簡介","完整简介")) {
             synopsisExpanded=!synopsisExpanded
             synopsis.maxLines=if(synopsisExpanded) 20 else 2
-            synopsisButton.text=if(synopsisExpanded) "收起简介" else "完整简介"
+            synopsisButton.text=if(synopsisExpanded) UiText.t("收起簡介","收起简介") else UiText.t("完整簡介","完整简介")
             synopsisButton.post { synopsisButton.requestRectangleOnScreen(android.graphics.Rect(0,0,synopsisButton.width,synopsisButton.height),false) }
         }
         content.addView(hero)
@@ -1228,7 +1414,7 @@ class MainActivity: Activity() {
             repeat(10-numbers.size) { line.addView(Space(this),lp(0,dp(42)).apply { weight=1f; rightMargin=dp(6) }) }
             content.addView(line,lp(-1,dp(49)))
         }
-        val actionButtons = listOf(play, favorite, synopsisButton)
+        val actionButtons = listOf(play, favorite, searchSeriesBtn, copyTitleBtn, synopsisButton)
         val groupButtons = listOf(previous, nextGroupBtn, jump).filter { it.isFocusable }
         val firstGroupTarget = groupButtons.firstOrNull() ?: episodes.firstOrNull() ?: play
         actionButtons.forEachIndexed { idx, v ->
@@ -1752,7 +1938,8 @@ class MainActivity: Activity() {
     private fun showFramePicker(anchor: TextView,inPlayer: Boolean) {
         tvTools.choose("全局画面模式",listOf("完整画面 · 保留比例与全部内容","等比铺满 · 会裁掉部分画面与字幕","拉伸铺满 · 画面比例会改变"),anchor,{ index ->
             library.frameMode=VideoFrameMode.entries[index]; playerView?.resizeMode=frameResizeMode()
-            if(anchor.tag!="playback-settings") anchor.text=(if(inPlayer) "画面 " else "画面模式  ·  ")+library.frameMode.label
+            if(anchor.tag=="settings-pill") anchor.text="${library.frameMode.label} ›"
+            else if(anchor.tag!="playback-settings") anchor.text=(if(inPlayer) "画面 " else "画面模式  ·  ")+library.frameMode.label
         })
     }
     private fun seek(direction: Int,repeat: Int) {
@@ -1840,7 +2027,8 @@ class MainActivity: Activity() {
             .setSingleChoiceItems(speeds.map(PlaybackSpeed::label).toTypedArray(),selected) { popup,index ->
                 library.playbackSpeed=speeds[index]
                 if(inPlayer) player?.setPlaybackSpeed(library.playbackSpeed)
-                if(anchor.tag!="playback-settings") anchor.text=(if(inPlayer) "倍速 " else "默认倍速  ·  ")+PlaybackSpeed.label(library.playbackSpeed)
+                if(anchor.tag=="settings-pill") anchor.text="${PlaybackSpeed.label(library.playbackSpeed)} ›"
+                else if(anchor.tag!="playback-settings") anchor.text=(if(inPlayer) "倍速 " else "默认倍速  ·  ")+PlaybackSpeed.label(library.playbackSpeed)
                 if(inPlayer) updatePlaybackText()
                 popup.dismiss()
             }.setNegativeButton("取消",null).create()
@@ -1857,7 +2045,8 @@ class MainActivity: Activity() {
             .setSingleChoiceItems(options.map { "${it}P" }.toTypedArray(),options.indexOf(library.maxQuality)) { popup,index ->
                 val target=options[index]; val changed=library.maxQuality!=target
                 library.maxQuality=target; popup.dismiss()
-                if(anchor.tag!="playback-settings") anchor.text=(if(inPlayer) "清晰度 " else "默认清晰度  ·  ")+"${target}P"
+                if(anchor.tag=="settings-pill") anchor.text="${target}P ›"
+                else if(anchor.tag!="playback-settings") anchor.text=(if(inPlayer) "清晰度 " else "默认清晰度  ·  ")+"${target}P"
                 if(inPlayer && changed) playEpisode(episodeIndex,currentPosition(),player?.playWhenReady ?: requestedAutoplay)
             }.setNegativeButton("取消",null).create()
         dialog.setOnDismissListener { if(anchor.isAttachedToWindow) anchor.requestFocus() }

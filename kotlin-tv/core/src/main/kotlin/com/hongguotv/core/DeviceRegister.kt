@@ -16,6 +16,13 @@ import org.json.JSONObject
  */
 object DeviceRegister {
     private const val HOST = "https://log5-applog-lf.fqnovel.com"
+    val HOSTS = listOf(
+        HOST,
+        "https://log5-applog-hl.fqnovel.com",
+        "https://log5-applog-lq.fqnovel.com",
+        "https://log3-applog-lf.fqnovel.com",
+        "https://log5-normal-lf.fqnovel.com"
+    )
     private const val PATH = "/service/2/device_register/"
     private const val QUERY = "?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1"
     private val MAGIC = byteArrayOf(0x74, 0x63, 0x05, 0x10, 0x00, 0x00)
@@ -105,6 +112,15 @@ object DeviceRegister {
     )
 
     fun url() = HOST + PATH + QUERY
+
+    fun urls(preferredHost: String? = null): List<String> {
+        val ordered = LinkedHashSet<String>()
+        if (!preferredHost.isNullOrBlank() && preferredHost in HOSTS) {
+            ordered += preferredHost
+        }
+        ordered.addAll(HOSTS)
+        return ordered.map { it + PATH + QUERY }
+    }
 
     fun parse(body: String, setCookies: List<String> = emptyList()): Registered? {
         val json = runCatching { JSONObject(body) }.getOrNull() ?: return null

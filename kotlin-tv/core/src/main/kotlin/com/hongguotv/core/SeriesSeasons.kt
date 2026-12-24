@@ -8,12 +8,30 @@ object SeriesSeasons {
     )
     private const val CN_TEN = '十'
 
+    private val NOISE_SUFFIX = Regex(
+        "[\\s·\\-—_]*(?:" +
+            "[（(\\[【][^）)\\]】]{0,12}[）)\\]】]" +
+            "|完[結结]篇|完[結结]|大[結结]局|完整版|全集|典藏版|精[簡简]版|重[製制]版|修[復复]版|特[別别]篇|番外篇|番外|高清版|(?i:ai)版" +
+            ")\\s*$"
+    )
+
     private val SUFFIX = Regex(
-        "[\\s·\\-—_]*(?:[（(\\[【]\\s*)?(?:第\\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})\\s*[季部期]" +
-            "|([0-9]{1,2})\\s*[季部期]" +
+        "[\\s·\\-—_]*(?:[（(\\[【]\\s*)?(?:第\\s*([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})\\s*[季部期篇]" +
+            "|([0-9]{1,2})\\s*[季部期篇]" +
+            "|([上中下])\\s*部" +
             "|(?i:season)\\s*([0-9]{1,2})" +
             "|(?i:s)\\s*([0-9]{1,2}))(?:\\s*[）)\\]】])?\\s*$"
     )
+
+    private fun stripNoiseSuffix(title: String): String {
+        var cur = title.trim()
+        repeat(4) {
+            val next = NOISE_SUFFIX.replace(cur, "").trim()
+            if (next.isEmpty() || next == cur) return cur
+            cur = next
+        }
+        return cur
+    }
 
     internal fun chineseNumber(value: String): Int? {
         if (value.isEmpty()) return null
@@ -47,12 +65,20 @@ object SeriesSeasons {
     data class Parsed(val base: String, val season: Int, val matched: Boolean)
 
     fun parse(title: String): Parsed {
-        val clean = title.trim()
-        val hit = SUFFIX.find(clean) ?: return Parsed(clean, 1, false)
+        val trimmed = title.trim()
+        val directHit = SUFFIX.find(trimmed)
+        val clean = if (directHit != null) trimmed else stripNoiseSuffix(trimmed)
+        val hit = directHit ?: SUFFIX.find(clean) ?: return Parsed(clean, 1, false)
         val raw = hit.groupValues.drop(1).firstOrNull { it.isNotEmpty() } ?: return Parsed(clean, 1, false)
-        val number = chineseNumber(raw) ?: return Parsed(clean, 1, false)
+        val number = when (raw) {
+            "上" -> 1
+            "中" -> 2
+            "下" -> 3
+            else -> chineseNumber(raw)
+        } ?: return Parsed(clean, 1, false)
         if (number <= 0 || number > 99) return Parsed(clean, 1, false)
-        return Parsed(clean.substring(0, hit.range.first).trim(), number, true)
+        val baseTitle = stripNoiseSuffix(clean.substring(0, hit.range.first))
+        return Parsed(baseTitle.ifEmpty { clean }, number, true)
     }
 
     fun base(title: String): String = parse(title).base
@@ -101,7 +127,7 @@ object SeriesSeasons {
         return rest.startsWith("：") || rest.startsWith(":")
     }
 
-    fun siblings(currentTitle: String, candidates: List<Series>): List<Series> {
+    fun siblings(currentTitle: String, candidates: List<Series>, preferredIsAi: Boolean? = null): List<Series> {
         val parsedCurrent = parse(currentTitle)
         val baseTitle = if (!parsedCurrent.matched && (currentTitle.contains('：') || currentTitle.contains(':'))) {
             val prefix = currentTitle.substringBefore('：').substringBefore(':').trim()
@@ -121,6 +147,10 @@ object SeriesSeasons {
             }
             .sortedWith(
                 compareBy<Series> {
+                    if (preferredIsAi == null) 0
+                    else if (it.isAi == preferredIsAi) 0
+                    else 1
+                }.thenBy {
                     val p = parse(it.title)
                     when {
                         p.matched -> p.season

@@ -68,4 +68,26 @@ class SeriesSeasonsTest {
         assertEquals(ScreenOrientation.PORTRAIT, SeriesMediaTrait.detectOrientation(romance))
         assertEquals(DramaNature.REAL, SeriesMediaTrait.detectNature(romance))
     }
+
+    @Test
+    fun stripsTrailingNoiseSuffixesBeforeSeasonParsing() {
+        val parsed = SeriesSeasons.parse("和离后我带女儿横扫魔域第三季完结篇")
+        assertEquals(true, parsed.matched)
+        assertEquals(3, parsed.season)
+        assertEquals("和离后我带女儿横扫魔域", parsed.base)
+        assertEquals("第 3 季", SeriesSeasons.label("和离后我带女儿横扫魔域第三季完结篇"))
+
+        val part = SeriesSeasons.parse("冷宫开席：陛下又来蹭饭了下部（AI版）")
+        assertEquals(true, part.matched)
+        assertEquals(3, part.season)
+    }
+
+    @Test
+    fun prioritizesMatchingMediaNatureInSiblings() {
+        val realS2 = Series("2", "冷宫开席：陛下又来蹭饭了第二季", isAi = false)
+        val comicS1 = Series("1", "冷宫开席：陛下又来蹭饭了第一季", isAi = true)
+        val comicS3 = Series("3", "冷宫开席：陛下又来蹭饭了第三季", isAi = true)
+        val ordered = SeriesSeasons.siblings("冷宫开席：陛下又来蹭饭了第一季", listOf(realS2, comicS3, comicS1), preferredIsAi = true)
+        assertEquals(listOf("1", "3", "2"), ordered.map { it.id })
+    }
 }

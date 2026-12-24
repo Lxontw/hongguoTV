@@ -30,6 +30,8 @@ class Library(context: Context) {
     private val homeWrites = LatestWriteQueue<String, () -> Any?>("hongguotv-home-write", write = { batch -> commit(homePrefs, batch) },
         failed = { Log.w("HongguoTV", "Home cache commit failed") })
     private var index: LibraryIndex? = null
+    @Volatile private var cachedIpv4Only: Boolean = false
+    @Volatile private var cachedTraditionalUi: Boolean = true
     private val homes = mutableMapOf<ContentType, CatalogPage>()
     private val homeSavedAt = mutableMapOf<ContentType, Long>()
     private var loading = false
@@ -53,6 +55,10 @@ class Library(context: Context) {
                 synchronized(retiredWrites) { retiredWrites.removeAll(retired.toSet()) }
                 val values = prefs.all
                 val loaded = LibraryDisk.decode(values)
+                val savedIpv4Only = (values["ipv4Only"] as? Boolean) ?: false
+                NetworkEgress.ipv4Only = savedIpv4Only
+                val savedTraditionalUi = (values["traditionalUi"] as? Boolean) ?: true
+                UiText.traditional = savedTraditionalUi
                 val now = System.currentTimeMillis()
                 val cached = mutableMapOf<ContentType, CatalogPage>()
                 val stamps = mutableMapOf<ContentType, Long>()
@@ -81,7 +87,7 @@ class Library(context: Context) {
                 val ready = readyCallbacks.toList(); readyCallbacks.clear()
                 val errors = errorCallbacks.toList(); errorCallbacks.clear()
                 result.onSuccess { (loaded, cached, stamps) ->
-                    index = loaded; homes.putAll(cached); homeSavedAt.putAll(stamps)
+                    index = loaded; cachedIpv4Only = NetworkEgress.ipv4Only; cachedTraditionalUi = UiText.traditional; homes.putAll(cached); homeSavedAt.putAll(stamps)
                     ready.forEach { it() }
                 }.onFailure { failure -> errors.forEach { it(failure) } }
             }
@@ -200,6 +206,12 @@ class Library(context: Context) {
     var danmakuEnabled: Boolean
         get() = state().settings.danmakuEnabled
         set(value) { if (value != danmakuEnabled) { state().settings = state().settings.copy(danmakuEnabled = value); put("danmakuEnabled", value) } }
+    var ipv4Only: Boolean
+        get() = cachedIpv4Only
+        set(value) { if (value != cachedIpv4Only) { cachedIpv4Only = value; NetworkEgress.ipv4Only = value; put("ipv4Only", value) } }
+    var traditionalUi: Boolean
+        get() = cachedTraditionalUi
+        set(value) { if (value != cachedTraditionalUi) { cachedTraditionalUi = value; UiText.traditional = value; put("traditionalUi", value) } }
     val enabledSources: List<MediaSource>
         get() = MediaSource.entries.filter { it !in state().settings.disabledSources || it == MediaSource.HONGGUO }
     fun setSourceEnabled(source: MediaSource, enabled: Boolean) {

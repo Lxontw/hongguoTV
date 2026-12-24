@@ -37,6 +37,10 @@ enum class MediaSource(val storedValue: String, val label: String) {
     }
 }
 
+object NetworkEgress {
+    @Volatile var ipv4Only: Boolean = false
+}
+
 internal object MediaUrlGuard {
     private val dohCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
     private val dohClient by lazy {
@@ -189,12 +193,17 @@ internal object MediaUrlGuard {
             val systemResult = runCatching { Dns.SYSTEM.lookup(hostname) }
             val systemAddrs = systemResult.getOrNull().orEmpty()
             val publicSystem = systemAddrs.filter(::isPublicInetAddress)
-            if (publicSystem.isNotEmpty()) return publicSystem
+            val filtered = if (NetworkEgress.ipv4Only) publicSystem.filterIsInstance<Inet4Address>() else publicSystem
+            if (filtered.isNotEmpty()) return filtered
 
             val allFakeIp = systemAddrs.isNotEmpty() && systemAddrs.all(::isFakeIpAddress)
-            if (allFakeIp || (systemResult.isFailure && isOfficialDomain(hostname))) {
+            val onlyIpv6WhenIpv4Required = NetworkEgress.ipv4Only && publicSystem.isNotEmpty() && filtered.isEmpty()
+            if (allFakeIp || onlyIpv6WhenIpv4Required || (systemResult.isFailure && isOfficialDomain(hostname))) {
                 val dohAddrs = resolveViaDoh(hostname)
                 if (dohAddrs.isNotEmpty()) return dohAddrs
+            }
+            if (onlyIpv6WhenIpv4Required) {
+                throw UnknownHostException("仅 IPv4 模式下未找到可用的 IPv4 地址: $hostname")
             }
             throw UnknownHostException("已拦截非公网或无效域名解析: $hostname")
         }

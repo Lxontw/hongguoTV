@@ -103,6 +103,9 @@ class ContentRepository(
     @Volatile private var registrationFailures = 0
     private val v5PostEmptyCooldownMs = 30_000L
     @Volatile private var v5PostCooldownUntil = 0L
+    private val webSearchCooldownMs = 60_000L
+    @Volatile private var webSearchCooldownUntil = 0L
+    @Volatile private var preferredRegisterHost: String? = null
 
     @Volatile var deviceIdentity: Map<String,String> = emptyMap()
         set(value) { field=value.filterValues { it.isNotBlank() }; signer.updateDevice(deviceProfile()) }
@@ -111,6 +114,7 @@ class ContentRepository(
         deviceIdentity=from.deviceIdentity
         registrationCookies=from.registrationCookies
         v5PostCooldownUntil=from.v5PostCooldownUntil
+        preferredRegisterHost=from.preferredRegisterHost
     }
 
     @Volatile var registerProfile: Map<String,String> = emptyMap()
@@ -133,28 +137,40 @@ class ContentRepository(
         }
         val body=DeviceRegister.payload(device)
         val headers=DeviceRegister.headers(body,device)
-        val result=runCatching {
-            val request=Request.Builder().url(DeviceRegister.url())
-            headers.forEach { (key,value) -> request.header(key,value) }
-            request.post(body.toRequestBody("application/octet-stream".toMediaType()))
-            RequestScope.execute(http.newCall(request.build())) { response ->
-                if(!response.isSuccessful) {
-                    if (response.code in listOf(403, 429)) {
-                        throw DeviceRegistrationRefusedException("设备注册被限制（HTTP ${response.code}）")
+        var lastError: Throwable? = null
+        var registered: DeviceRegister.Registered? = null
+        for (registerUrl in DeviceRegister.urls(preferredRegisterHost)) {
+            val attempt = runCatching {
+                val request=Request.Builder().url(registerUrl)
+                headers.forEach { (key,value) -> request.header(key,value) }
+                request.post(body.toRequestBody("application/octet-stream".toMediaType()))
+                RequestScope.execute(http.newCall(request.build())) { response ->
+                    if(!response.isSuccessful) {
+                        if (response.code in listOf(403, 429)) {
+                            throw DeviceRegistrationRefusedException("设备注册被限制（HTTP ${response.code}）")
+                        }
+                        throw IOException("设备注册失败（HTTP ${response.code}）")
                     }
-                    throw IOException("设备注册失败（HTTP ${response.code}）")
+                    val bytes=response.body?.bytes() ?: throw IOException("设备注册响应为空")
+                    val raw = String(bytes,Charsets.UTF_8)
+                    val json = runCatching { JSONObject(raw) }.getOrNull()
+                    if (json != null && json.optInt("code", json.optInt("Code", 0)) != 0) {
+                        throw DeviceRegistrationRefusedException("设备注册被服务端拒绝")
+                    }
+                    DeviceRegister.parse(raw,response.headers("Set-Cookie"))
+                        ?: throw IOException("设备注册被服务端拒绝")
                 }
-                val bytes=response.body?.bytes() ?: throw IOException("设备注册响应为空")
-                val raw = String(bytes,Charsets.UTF_8)
-                val json = runCatching { JSONObject(raw) }.getOrNull()
-                if (json != null && json.optInt("code", json.optInt("Code", 0)) != 0) {
-                    throw DeviceRegistrationRefusedException("设备注册被服务端拒绝")
-                }
-                DeviceRegister.parse(raw,response.headers("Set-Cookie"))
-                    ?: throw IOException("设备注册被服务端拒绝")
             }
+            val parsed = attempt.getOrNull()
+            if (parsed != null) {
+                preferredRegisterHost = registerUrl.substringBefore("/service/")
+                registered = parsed
+                break
+            }
+            val err = attempt.exceptionOrNull()
+            lastError = err
+            if (err is DeviceRegistrationRefusedException) break
         }
-        val registered = result.getOrNull()
         if(registered!=null) {
             synchronized(registrationCooldownLock) {
                 registrationFailures = 0
@@ -171,8 +187,7 @@ class ContentRepository(
             registrationFailures++
             registrationCooldownUntil = clock() + delayMs
         }
-        val ex = result.exceptionOrNull()
-        if (throwOnRefusal && ex is DeviceRegistrationRefusedException) throw ex
+        if (throwOnRefusal && lastError is DeviceRegistrationRefusedException) throw lastError
         return null
     }
 
@@ -372,38 +387,116 @@ class ContentRepository(
             .lowercase(java.util.Locale.ROOT)
             .replace(Regex("[\\s\\p{P}\\p{S}]+"), "")
 
-    internal fun relaxedSearchQueries(keyword: String): List<String> {
-        val text = java.text.Normalizer.normalize(keyword, java.text.Normalizer.Form.NFKC).trim()
-        val stripped = text.replace(Regex("[\\s\\p{P}\\p{S}]+"), "")
-        val candidates = mutableListOf<String>()
-        if (stripped.isNotEmpty() && stripped != text) candidates += stripped
-        val firstClause = text.split(Regex("[\\s\\p{P}\\p{S}]+"))
+    internal fun tokenizeSearchQuery(keyword: String): List<String> =
+        java.text.Normalizer.normalize(keyword, java.text.Normalizer.Form.NFKC)
+            .lowercase(java.util.Locale.ROOT)
+            .split(Regex("[\\s\\p{P}\\p{S}]+"))
             .map { it.trim() }
-            .firstOrNull { it.length >= 2 }
-        if (firstClause != null && firstClause != text && firstClause !in candidates) {
-            candidates += firstClause
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    private fun charOverlapScore(titleNorm: String, queryChars: Set<Char>): Int {
+        if (titleNorm.isEmpty() || queryChars.isEmpty()) return 0
+        var hits = 0
+        for (ch in queryChars) {
+            if (titleNorm.indexOf(ch) >= 0) hits++
         }
-        return candidates.take(2)
+        return hits
     }
 
-    internal fun rankSearchResults(items: List<Series>, keyword: String, newReleaseIds: Set<String> = emptySet()): List<Series> {
+    internal fun relaxedSearchQueries(keyword: String): List<String> {
+        val text = java.text.Normalizer.normalize(keyword, java.text.Normalizer.Form.NFKC).trim()
+        val tokens = tokenizeSearchQuery(text)
+        val stripped = text.replace(Regex("[\\s\\p{P}\\p{S}]+"), "")
+        val candidates = mutableListOf<String>()
+        if (tokens.size >= 2) {
+            // Prioritize trailing / longer tokens so a typo in the first word won't kill recall.
+            if (tokens.size >= 3) {
+                val withoutFirst = tokens.drop(1).joinToString("")
+                if (withoutFirst.length >= 2 && withoutFirst != text && withoutFirst != stripped) {
+                    candidates += withoutFirst
+                }
+            }
+            for (token in tokens.filter { it.length >= 2 }.sortedWith(compareByDescending<String> { it.length }.thenByDescending { tokens.indexOf(it) })) {
+                if (token != text && token !in candidates) candidates += token
+            }
+        }
+        if (stripped.isNotEmpty() && stripped != text && stripped !in candidates) {
+            candidates.add(0, stripped)
+        }
+        return candidates.take(3)
+    }
+
+    private fun fuzzyTierAndScore(series: Series, queryNorm: String, tokens: List<String>, queryChars: Set<Char>): Pair<Int, Int> {
+        val titleNorm = normalizeSearchText(series.title)
+        if (titleNorm == queryNorm) return 0 to -1000
+        if (titleNorm.contains(queryNorm)) return 1 to -(queryNorm.length * 10)
+        if (tokens.size >= 2) {
+            val hitTokens = tokens.count { titleNorm.contains(it) }
+            val charHits = charOverlapScore(titleNorm, queryChars)
+            if (hitTokens == tokens.size) return 2 to -(hitTokens * 100 + charHits * 10)
+            if (hitTokens > 0 || (queryChars.size >= 3 && charHits * 10 >= queryChars.size * 6)) {
+                return 3 to -(hitTokens * 100 + charHits * 10)
+            }
+        } else if (queryChars.size >= 3) {
+            val charHits = charOverlapScore(titleNorm, queryChars)
+            if (charHits * 10 >= queryChars.size * 7) {
+                return 3 to -(charHits * 10)
+            }
+        }
+        val descNorm = normalizeSearchText(series.description)
+        if (descNorm.contains(queryNorm) || (tokens.size >= 2 && tokens.all { descNorm.contains(it) })) {
+            return 4 to 0
+        }
+        return 5 to 0
+    }
+
+    fun rankSearchResults(items: List<Series>, keyword: String, newReleaseIds: Set<String> = emptySet()): List<Series> {
         val queryNorm = normalizeSearchText(keyword)
+        val tokens = tokenizeSearchQuery(keyword)
+        val queryChars = queryNorm.toSet()
         val deduped = mergeSeries(items, emptyList())
         if (queryNorm.isEmpty()) return deduped
-        fun relevance(series: Series): Int {
-            val titleNorm = normalizeSearchText(series.title)
-            if (titleNorm == queryNorm) return 0
-            if (titleNorm.contains(queryNorm)) return 1
-            if (series.id in newReleaseIds && titleNorm.length >= 2 && queryNorm.contains(titleNorm)) return 1
-            if (normalizeSearchText(series.description).contains(queryNorm)) return 2
-            return 3
+        return deduped.sortedWith(
+            compareBy<Series>(
+                { s ->
+                    val (tier, _) = fuzzyTierAndScore(s, queryNorm, tokens, queryChars)
+                    if (tier > 1 && s.id in newReleaseIds) {
+                        val titleNorm = normalizeSearchText(s.title)
+                        if (titleNorm.length >= 2 && queryNorm.contains(titleNorm)) 1 else tier
+                    } else tier
+                },
+                { s ->
+                    val (tier, score) = fuzzyTierAndScore(s, queryNorm, tokens, queryChars)
+                    if (tier > 1 && s.id in newReleaseIds) 0 else score
+                }
+            )
+        )
+    }
+
+    fun fuzzyMatchLocal(keyword: String, candidates: List<Series>, limit: Int = 24): List<Series> {
+        val simplified = ChineseConverter.toSimplified(keyword).trim().ifEmpty { keyword.trim() }
+        val queryNorm = normalizeSearchText(simplified)
+        if (queryNorm.isEmpty() || candidates.isEmpty()) return emptyList()
+        val tokens = tokenizeSearchQuery(simplified)
+        val queryChars = queryNorm.toSet()
+        val matched = candidates.distinctBy { it.id }.mapNotNull { series ->
+            val candSimple = ChineseConverter.toSimplified(series.title)
+            val normSeries = if (candSimple != series.title) series.copy(title = candSimple) else series
+            val (tier, score) = fuzzyTierAndScore(normSeries, queryNorm, tokens, queryChars)
+            if (tier <= 3) Triple(series, tier, score) else null
         }
-        return deduped.sortedBy(::relevance)
+        return matched.sortedWith(compareBy({ it.second }, { it.third })).take(limit).map { it.first }
     }
 
     private fun hasTitleMatch(items: List<Series>, keyword: String): Boolean {
         val q = normalizeSearchText(keyword)
-        return q.isNotEmpty() && items.any { normalizeSearchText(it.title).contains(q) }
+        if (q.isEmpty()) return false
+        val tokens = tokenizeSearchQuery(keyword)
+        return items.any {
+            val t = normalizeSearchText(it.title)
+            t.contains(q) || (tokens.size >= 2 && tokens.all { tok -> t.contains(tok) })
+        }
     }
 
     private fun hasExactTitleMatch(items: List<Series>, keyword: String): Boolean {
@@ -638,7 +731,8 @@ class ContentRepository(
             return webSearch(query, page)
         }
 
-        val skipWeb = synchronized(appSearchRoutes) { routeKey in appSearchRoutes }
+        val webCoolingDown = clock() < webSearchCooldownUntil
+        val skipWeb = webCoolingDown || synchronized(appSearchRoutes) { routeKey in appSearchRoutes }
         val webFuture = if (parallelSearch && !skipWeb) {
             parallelSearchExecutor.submit<Result<CatalogPage>> {
                 runCatching { webSearch(query, 1) }
@@ -661,6 +755,11 @@ class ContentRepository(
             }
             webResult = webAttempt.getOrNull()
             webError = webAttempt.exceptionOrNull()
+            if (webResult != null) {
+                webSearchCooldownUntil = 0L
+            } else if (webError != null) {
+                webSearchCooldownUntil = clock() + webSearchCooldownMs
+            }
             if (webError is WebSearchBlockedException) {
                 synchronized(appSearchRoutes) {
                     appSearchRoutes += routeKey
@@ -670,6 +769,7 @@ class ContentRepository(
         } else if (webFuture != null && webFuture.isDone) {
             val webAttempt = runCatching { webFuture.get() }.getOrNull()
             webResult = webAttempt?.getOrNull()
+            if (webResult != null) webSearchCooldownUntil = 0L
         } else {
             webFuture?.cancel(true)
         }
@@ -682,9 +782,14 @@ class ContentRepository(
 
         var combined = mergeSeries(webResult?.items.orEmpty(), appItems)
 
-        if (!hasTitleMatch(combined, query)) {
+        if (!hasTitleMatch(combined, query) && clock() >= webSearchCooldownUntil) {
             for (relaxed in relaxedSearchQueries(query)) {
-                val extra = runCatching { webSearch(relaxed, 1) }.getOrNull() ?: continue
+                val extraAttempt = runCatching { webSearch(relaxed, 1) }
+                val extra = extraAttempt.getOrNull()
+                if (extra == null) {
+                    webSearchCooldownUntil = clock() + webSearchCooldownMs
+                    break
+                }
                 combined = mergeSeries(combined, extra.items)
                 if (hasTitleMatch(combined, query)) break
             }
@@ -731,7 +836,7 @@ class ContentRepository(
             list.addAll(page1.items)
         } catch (_: Exception) {
         }
-        val initialSiblings = SeriesSeasons.siblings(series.title, (list + series).distinctBy { it.id })
+        val initialSiblings = SeriesSeasons.siblings(series.title, (list + series).distinctBy { it.id }, series.isAi)
         val matchedSeasons = initialSiblings.mapNotNull { s ->
             SeriesSeasons.parse(s.title).takeIf { it.matched }?.season
         }.toSet()
@@ -752,7 +857,7 @@ class ContentRepository(
             }
         }
         val all = (list + series).distinctBy { it.id }
-        val result = SeriesSeasons.siblings(series.title, all)
+        val result = SeriesSeasons.siblings(series.title, all, series.isAi)
         synchronized(siblingsCache) {
             siblingsCache[series.id] = clock() to result
             while (siblingsCache.size > 100) siblingsCache.remove(siblingsCache.keys.first())

@@ -21,6 +21,8 @@ object SeriesMediaTrait {
     private val aspectCache = ConcurrentHashMap<String, Float>()
     // 全域快取：seriesId -> 是否已知為 AI / 漫劇
     private val natureCache = ConcurrentHashMap<String, DramaNature>()
+    // 全域快取：僅存放官方明確標註之類型（不混入關鍵字推測）
+    private val officialNatureCache = ConcurrentHashMap<String, DramaNature>()
     // 全域快取：seriesId -> 已知的播放方向 (直式/橫式)
     private val orientationCache = ConcurrentHashMap<String, ScreenOrientation>()
 
@@ -35,6 +37,7 @@ object SeriesMediaTrait {
     fun recordNature(seriesId: String, nature: DramaNature) {
         if (seriesId.isNotBlank()) {
             natureCache[seriesId] = nature
+            officialNatureCache[seriesId] = nature
         }
     }
 
@@ -49,12 +52,29 @@ object SeriesMediaTrait {
         if (series.isLandscape != null) {
             orientationCache[series.id] = if (series.isLandscape) ScreenOrientation.LANDSCAPE else ScreenOrientation.PORTRAIT
         }
+        when (series.isAi) {
+            true -> officialNatureCache.putIfAbsent(series.id, DramaNature.AI)
+            false -> officialNatureCache.putIfAbsent(series.id, DramaNature.REAL)
+            null -> Unit
+        }
         val text = "${series.title} ${series.tags} ${series.description}".lowercase()
         val epCount = Regex("([0-9]{2,4})\\s*集").find(series.badge)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         if (COMIC_KEYWORDS.any { text.contains(it) } || epCount >= 115 || (series.isLandscape == true && FANTASY_COMIC_KEYWORDS.any { text.contains(it) })) {
             natureCache[series.id] = DramaNature.COMIC
         } else if (series.isAi == true) {
             natureCache.putIfAbsent(series.id, DramaNature.AI)
+        }
+    }
+
+    /**
+     * 僅回傳官方明確標註或已記錄的類型（真人 / 漫劇 / AI）；不做關鍵字或集數推測。
+     */
+    fun detectOfficialNature(series: Series): DramaNature? {
+        officialNatureCache[series.id]?.let { return it }
+        return when (series.isAi) {
+            true -> DramaNature.AI
+            false -> DramaNature.REAL
+            null -> null
         }
     }
 

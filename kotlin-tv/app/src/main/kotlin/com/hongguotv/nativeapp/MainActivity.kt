@@ -99,9 +99,14 @@ class MainActivity: Activity() {
     private var seasonsRequestId=0L
     private var userSeeking=false
     private var touchDragging=false
+    private var touchMode=0 // 0=none, 1=seek, 2=volume, 3=brightness
+    private var touchPointerId=MotionEvent.INVALID_POINTER_ID
     private var touchDragStartX=0f
+    private var touchDragStartY=0f
     private var touchDragStartPos=0L
     private var touchDragTarget=-1L
+    private var touchStartVolume=0
+    private var touchStartBrightness=0.5f
     private var playerSeasonButton: TextView?=null
     private var detailSeasonContainer: LinearLayout?=null
     private var collection: String?=null
@@ -193,6 +198,8 @@ class MainActivity: Activity() {
     private var catalogFocus=""
     private data class CatalogState(val page: Int,val items: List<Series>,val hasMore: Boolean,val ranking: ComicRanking?)
     private var ranking: ComicRanking?=null
+    private var selectedRankBoard: RankBoard=RankBoard.HOT_DRAMA
+    private val rankBoardButtons=linkedMapOf<RankBoard,TextView>()
     private var rankRefresh: View?=null
     private var rankSubtitle: TextView?=null
     private var settingsUpdateButton: TextView?=null
@@ -338,7 +345,7 @@ class MainActivity: Activity() {
         catalogBody=null
         homeScreen=null; selectionPreview=null; catalogScroll=null
         nav.clear(); typeButtons.clear(); sourceButton=null; genreButtons.clear(); searchInput=null; searchButton=null; searchActions.clear()
-        historyManage=null; rankRefresh=null; rankSubtitle=null; collectionBack=null; favoriteBadges.clear()
+        historyManage=null; rankRefresh=null; rankSubtitle=null; rankBoardButtons.clear(); collectionBack=null; favoriteBadges.clear()
         favoriteStatus=null; favoriteCheck=null; homeUpdates=null; settingsUpdateButton=null; resumeCards.clear()
         catalogCards.clear(); cardImages.clear(); detailSeasonContainer=null
     }
@@ -443,7 +450,7 @@ class MainActivity: Activity() {
         "resume" -> library.history().filterNot { library.watched(it.series.id) }.map { it.series }
         else -> if(tab==3) library.favorites() else library.history().map { it.series }
     }
-    private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false,focusGenre: Boolean=false) {
+    private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false,focusGenre: Boolean=false,focusRankBoard: Boolean=false) {
         initialCatalogPending=false; restoreStoppedPage=false; pendingDetail=null
         // Never cache a new page number with the previous page's results while a request is pending.
         if(load) {
@@ -615,14 +622,50 @@ class MainActivity: Activity() {
                 container.addView(hotRow)
             }
         } else if(tab==2) {
-            val heading=row().apply { setPadding(0,dp(8),0,dp(6)) }
-            heading.addView(text("漫剧热播榜",25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
-            rankRefresh=addButton(heading,"刷新榜单") { page=1; catalogFocus=""; showCatalog(true) }.apply { nextFocusUpId=nav[tab].id }
+            val boardLabel=UiText.t(selectedRankBoard.labelTrad,selectedRankBoard.labelSimp)
+            val heading=row().apply { setPadding(0,dp(8),0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
+            heading.addView(text(boardLabel,25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            rankRefresh=addButton(heading,UiText.t("刷新榜單","刷新榜单")) { repository.clearCaches(); page=1; catalogFocus=""; showCatalog(true) }.apply { nextFocusUpId=nav[tab].id }
             container.addView(heading)
-            rankSubtitle=text(if(load) "正在读取最新榜单…" else ranking?.updatedText?.ifBlank { "来源：红果漫剧热播榜" } ?: "来源：红果漫剧热播榜",13f,muted)
-                .apply { setPadding(0,0,0,dp(8)) }
+            val boardScroll=HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; clipToPadding=false }
+            val boardRow=row().apply { setPadding(0,dp(2),0,dp(4)) }
+            rankBoardButtons.clear()
+            RankBoard.entries.forEach { board ->
+                val active=board==selectedRankBoard
+                val chip=text(UiText.t(board.labelTrad,board.labelSimp),13f,if(active) Color.rgb(20,16,14) else white).apply {
+                    id=View.generateViewId(); isFocusable=true; isFocusableInTouchMode=true; isClickable=true
+                    setTypeface(null,Typeface.BOLD)
+                    setPadding(dp(12),dp(6),dp(12),dp(6))
+                    background=TvStyle.badge(this@MainActivity,if(active) accent else surface,radius=14,border=if(active) Color.TRANSPARENT else TvStyle.outline,strokeDp=1f)
+                    setOnFocusChangeListener { _,focused ->
+                        val isAct=board==selectedRankBoard
+                        background=TvStyle.badge(this@MainActivity,when { focused -> accent; isAct -> Color.argb(56,255,137,100); else -> surface },radius=14,border=if(focused) white else if(isAct) accent else TvStyle.outline,strokeDp=1.2f)
+                        setTextColor(if(focused) Color.rgb(20,16,14) else if(isAct) Color.rgb(255,198,176) else white)
+                    }
+                    setOnClickListener {
+                        if(selectedRankBoard!=board) {
+                            selectedRankBoard=board; page=1; catalogFocus=""; ranking=null; showCatalog(true,focusRankBoard=true)
+                        } else {
+                            page=1; catalogFocus=""; showCatalog(true,focusRankBoard=true)
+                        }
+                    }
+                }
+                rankBoardButtons[board]=chip
+                boardRow.addView(chip,lp(-2,-2).apply { rightMargin=dp(8) })
+            }
+            val boardList=rankBoardButtons.values.toList()
+            boardList.forEachIndexed { idx,chip ->
+                chip.nextFocusLeftId=boardList.getOrNull(idx-1)?.id ?: chip.id
+                chip.nextFocusRightId=boardList.getOrNull(idx+1)?.id ?: rankRefresh!!.id
+                chip.nextFocusUpId=nav[tab].id
+            }
+            rankRefresh!!.nextFocusDownId=boardList.firstOrNull()?.id ?: rankRefresh!!.id
+            boardScroll.addView(boardRow)
+            container.addView(boardScroll)
+            rankSubtitle=text(if(load) UiText.t("正在讀取最新榜單…","正在读取最新榜单…") else ranking?.updatedText?.ifBlank { "${UiText.t("來源：紅果","来源：红果")}$boardLabel" } ?: "${UiText.t("來源：紅果","来源：红果")}$boardLabel",13f,muted)
+                .apply { setPadding(0,0,0,dp(6)) }
             container.addView(rankSubtitle)
-            nav.forEach { it.nextFocusDownId=rankRefresh!!.id }
+            nav.forEach { it.nextFocusDownId=rankBoardButtons[selectedRankBoard]?.id ?: rankRefresh!!.id }
         } else if(tab>2) {
             val heading=row().apply { setPadding(0,dp(14),0,dp(6)) }
             heading.addView(text(if(tab==3) "我的收藏" else "接着上次看",25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
@@ -648,14 +691,25 @@ class MainActivity: Activity() {
         }
         if(load) {
             if(tab==0) catalogGrid(body,focusNav,focusType,loading=true,focusGenre=focusGenre)
-            else { message(body,"正在加载…"); if(focusType) typeButtons[library.contentType]?.requestFocus() else nav[tab].requestFocus() }
+            else {
+                message(body,"正在加载…")
+                when {
+                    focusRankBoard && rankBoardButtons[selectedRankBoard]!=null -> {
+                        val chip=rankBoardButtons[selectedRankBoard]!!
+                        chip.requestFocus()
+                        chip.post { (chip.parent?.parent as? HorizontalScrollView)?.smoothScrollTo((chip.left - dp(24)).coerceAtLeast(0), 0) }
+                    }
+                    focusType -> typeButtons[library.contentType]?.requestFocus()
+                    else -> nav[tab].requestFocus()
+                }
+            }
             val requestTab=tab; val requestPage=page; val requestQuery=query; val requestType=library.contentType
-            val requestGenre=selectedGenreId; val requestSource=library.mediaSource
+            val requestGenre=selectedGenreId; val requestSource=library.mediaSource; val requestBoard=selectedRankBoard
             work({
                 if(!library.deviceRegistered()) registerDeviceOnce()
                 val result=when(requestTab) {
                     0 -> repository.home(requestPage,requestType,requestGenre,requestSource)
-                    2 -> repository.comicRanking(requestPage)
+                    2 -> repository.ranking(requestBoard,requestPage)
                     else -> {
                         val remote=repository.search(requestQuery,requestPage,requestType,requestSource)
                         if(requestTab==1 && requestPage==1 && requestSource==MediaSource.HONGGUO) {
@@ -681,8 +735,10 @@ class MainActivity: Activity() {
                     catalog=result.items; hasMore=result.hasMore; ranking=result.ranking
                     val keepNav=nav.any { it.hasFocus() }; val keepType=typeButtons.values.any { it.hasFocus() } || sourceButton?.hasFocus()==true
                     val keepGenre=genreButtons.values.any { it.hasFocus() }
-                    rankSubtitle?.text=ranking?.updatedText?.ifBlank { "来源：红果漫剧热播榜" } ?: "来源：红果漫剧热播榜"
-                    body.removeAllViews(); catalogGrid(body,keepNav || focusNav,keepType || focusType,focusGenre=keepGenre || focusGenre)
+                    val keepRankBoard=rankBoardButtons.values.any { it.hasFocus() }
+                    val boardLabel=UiText.t(selectedRankBoard.labelTrad,selectedRankBoard.labelSimp)
+                    rankSubtitle?.text=ranking?.updatedText?.ifBlank { "${UiText.t("來源：紅果","来源：红果")}$boardLabel" } ?: "${UiText.t("來源：紅果","来源：红果")}$boardLabel"
+                    body.removeAllViews(); catalogGrid(body,keepNav || focusNav,keepType || focusType,focusGenre=keepGenre || focusGenre,focusRankBoard=keepRankBoard || focusRankBoard)
                 }
             }, { problem ->
                 if(requestTab==0 && requestPage==1 && requestGenre.isEmpty() && requestSource==MediaSource.HONGGUO) {
@@ -701,9 +757,9 @@ class MainActivity: Activity() {
                     if(resumeCards.isNotEmpty()) resumeCards.first().requestFocus()
                 }
             })
-        } else catalogGrid(body,focusNav,focusType,focusGenre=focusGenre)
+        } else catalogGrid(body,focusNav,focusType,focusGenre=focusGenre,focusRankBoard=focusRankBoard)
     }
-    private fun catalogGrid(body: LinearLayout,focusNav: Boolean,focusType: Boolean=false,loading: Boolean=false,focusGenre: Boolean=false) {
+    private fun catalogGrid(body: LinearLayout,focusNav: Boolean,focusType: Boolean=false,loading: Boolean=false,focusGenre: Boolean=false,focusRankBoard: Boolean=false) {
         if(tab==0 && page==1 && collection==null && selectedGenreId.isEmpty() && library.mediaSource==MediaSource.HONGGUO) { renderHome(body,focusNav,focusType,loading,focusGenre); return }
         resumeCards.clear(); catalogCards.clear(); cardImages.clear(); collectionBack=null
         if(collection!=null) {
@@ -742,17 +798,19 @@ class MainActivity: Activity() {
                 val position=if(tab==2) ranking?.positions?.get(item.id) else null
                 val artwork=FrameLayout(this); card.addView(artwork,lp(-1,((width-dp(8))/TvStyle.POSTER_ASPECT).toInt()))
                 val image=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }; artwork.addView(image,FrameLayout.LayoutParams(-1,-1)); loadCover(image,item.cover); cardImages[item.id]=image to item.cover
-                val nature=SeriesMediaTrait.detectNature(item)
+                val nature=SeriesMediaTrait.detectOfficialNature(item)
                 val orient=SeriesMediaTrait.detectOrientation(item)
                 if(tab==2) {
-                    val rankLabel=position?.rank?.let { "第 $it 名" } ?: "名次暂无"
+                    val rankLabel=position?.rank?.let { "第 $it 名" } ?: UiText.t("名次暫無","名次暂无")
                     artwork.addView(text(rankLabel,15f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(8),dp(5),dp(8),dp(5)); background=rounded(if((position?.rank ?: Int.MAX_VALUE)<=3) accent else Color.rgb(28,31,39)) },FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START))
-                    card.contentDescription="$rankLabel，${item.title}，${position?.heat?.ifBlank { "热度暂无" } ?: "热度暂无"}"
-                    artwork.addView(text(nature.label,10f).apply {
-                        setTypeface(null,Typeface.BOLD); setTextColor(Color.WHITE)
-                        setPadding(dp(5),dp(2),dp(5),dp(2)); background=TvStyle.badge(this@MainActivity,nature.badgeColor,radius=4)
-                    },FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END).apply { topMargin=dp(4); rightMargin=dp(4) })
-                } else {
+                    card.contentDescription="$rankLabel，${item.title}，${position?.heat?.ifBlank { UiText.t("熱度暫無","热度暂无") } ?: UiText.t("熱度暫無","热度暂无")}"
+                    if(nature!=null) {
+                        artwork.addView(text(nature.label,10f).apply {
+                            setTypeface(null,Typeface.BOLD); setTextColor(Color.WHITE)
+                            setPadding(dp(5),dp(2),dp(5),dp(2)); background=TvStyle.badge(this@MainActivity,nature.badgeColor,radius=4)
+                        },FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END).apply { topMargin=dp(4); rightMargin=dp(4) })
+                    }
+                } else if(nature!=null) {
                     artwork.addView(text(nature.label,10f).apply {
                         setTypeface(null,Typeface.BOLD); setTextColor(Color.WHITE)
                         setPadding(dp(5),dp(2),dp(5),dp(2)); background=TvStyle.badge(this@MainActivity,nature.badgeColor,radius=4)
@@ -766,7 +824,7 @@ class MainActivity: Activity() {
                 },FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.END).apply { bottomMargin=dp(5); rightMargin=dp(5) })
                 card.addView(text(item.title,14f).apply { maxLines=2; minLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(7),dp(3),0) },lp(-1,-2).apply { weight=1f })
                 val progress=if(tab==4 || collection=="resume") library.progress(item.id) else null
-                val badge=text(if(tab==3) library.favoriteLabel(item.id) else if(tab==2) position?.heat?.ifBlank { "热度暂无" } ?: "热度暂无" else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge,12f,if(tab==2 || tab==3) accent else muted).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
+                val badge=text(if(tab==3) library.favoriteLabel(item.id) else if(tab==2) position?.heat?.ifBlank { UiText.t("熱度暫無","热度暂无") } ?: UiText.t("熱度暫無","热度暂无") else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge,12f,if(tab==2 || tab==3) accent else muted).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
                 card.addView(badge,lp(-1,-2)); if(tab==3) favoriteBadges[item.id]=badge
                 card.setOnClickListener { catalogFocus=item.id; openDetail(item,tab==4 || collection=="resume" || collection=="updates") }
                 card.setOnLongClickListener { catalogFocus=item.id; quickActions(item,card); true }
@@ -788,14 +846,16 @@ class MainActivity: Activity() {
             }
             list.addView(paging,lp(-1,dp(50)))
         }
+        val firstRankChip=if(tab==2) rankBoardButtons[selectedRankBoard] ?: rankBoardButtons.values.firstOrNull() else null
         cards.forEachIndexed { index,card ->
             card.nextFocusLeftId=if(index%count==0) card.id else cards[index-1].id
             card.nextFocusRightId=if(index%count==count-1 || index==cards.lastIndex) card.id else cards[index+1].id
-            card.nextFocusUpId=if(index<count) (searchInput?.id ?: collectionBack?.id ?: activeGenreView?.id ?: typeButtons[library.contentType]?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: resumeCards.getOrNull(minOf(index,2))?.id ?: nav[tab].id) else cards[index-count].id
+            card.nextFocusUpId=if(index<count) (searchInput?.id ?: collectionBack?.id ?: activeGenreView?.id ?: typeButtons[library.contentType]?.id ?: firstRankChip?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: resumeCards.getOrNull(minOf(index,2))?.id ?: nav[tab].id) else cards[index-count].id
             card.nextFocusDownId=if(index+count<cards.size) cards[index+count].id else if(index/count<cards.lastIndex/count) cards.last().id else next?.takeIf { it.isFocusable }?.id ?: prev?.takeIf { it.isFocusable }?.id ?: card.id
         }
-        nav.forEach { it.nextFocusDownId=typeButtons[library.contentType]?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: cards.first().id }
-        rankRefresh?.nextFocusDownId=cards.first().id
+        nav.forEach { it.nextFocusDownId=typeButtons[library.contentType]?.id ?: firstRankChip?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: cards.first().id }
+        rankBoardButtons.values.forEach { it.nextFocusDownId=cards.first().id }
+        rankRefresh?.nextFocusDownId=if(tab==2) (firstRankChip?.id ?: cards.first().id) else cards.first().id
         historyManage?.nextFocusDownId=cards.first().id
         favoriteCheck?.nextFocusDownId=cards.first().id
         collectionBack?.nextFocusDownId=cards.first().id
@@ -809,7 +869,10 @@ class MainActivity: Activity() {
         searchInput?.nextFocusDownId=cards.first().id
         searchButton?.nextFocusDownId=cards[minOf(4,cards.lastIndex)].id
         searchActions.forEach { it.nextFocusDownId=cards[minOf(4,cards.lastIndex)].id }
-        if(focusGenre && activeGenreView!=null) activeGenreView.requestFocus() else if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusNav) nav[tab].requestFocus()
+        if(focusRankBoard && firstRankChip!=null) {
+            firstRankChip.requestFocus()
+            firstRankChip.post { (firstRankChip.parent?.parent as? HorizontalScrollView)?.smoothScrollTo((firstRankChip.left - dp(24)).coerceAtLeast(0), 0) }
+        } else if(focusGenre && activeGenreView!=null) activeGenreView.requestFocus() else if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusNav) nav[tab].requestFocus()
         else if(resumeCards.isNotEmpty() && (catalogFocus.isEmpty() || catalogFocus.startsWith("resume:"))) (resumeCards.firstOrNull { it.tag==catalogFocus } ?: resumeCards.first()).requestFocus()
         else cards[displayed.indexOfFirst { it.id==catalogFocus }.coerceAtLeast(0)].requestFocus()
         val savedScroll=scrollPositions[catalogPageKey]
@@ -1167,6 +1230,12 @@ class MainActivity: Activity() {
             stylePill(pill, library.ipv4Only)
             Toast.makeText(this, if (library.ipv4Only) UiText.t("已切換為僅 IPv4 出口","已切换为仅 IPv4 出口") else UiText.t("已恢復自動網路出口","已恢复自动网络出口"), Toast.LENGTH_SHORT).show()
         }
+        lateinit var doctorTile: SettingTile
+        doctorTile = settingTile(
+            networkCard, UiText.t("AI 自檢修復","AI 自检修复"),
+            UiText.t("多輪探測排行榜與線路狀態，一鍵修復常見問題","多轮探测排行榜与线路状态，一键修复常见问题"),
+            UiText.t("檢測 ›","检测 ›")
+        ) { showDoctorDialog(doctorTile.row, egressTile.pill) }
 
         val langTile = settingTile(
             appCard, UiText.t("介面語言","界面语言"), UiText.t("預設台灣正體中文，可隨時切換簡體","默认台湾正体中文，可随时切换简体"),
@@ -1206,7 +1275,7 @@ class MainActivity: Activity() {
             AlertDialog.Builder(this).setTitle(UiText.t("開源授權","开源许可")).setMessage("本原生版以 GPL-3.0 發布。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整原始碼與授權見 GitHub：Lxontw/hongguoTV。").setPositiveButton(UiText.t("關閉","关闭"), null).show()
         }.let { licenseTile ->
             val left = listOf(qualityTile.row, speedTile.row, frameTile.row, autoNextTile.row, seamlessTile.row, danmakuTile.row)
-            val right = listOf(sourceTile.row, sourceManageTile.row, egressTile.row, langTile.row, updatesTile.row, backupTile.row, hiddenTile.row, licenseTile.row)
+            val right = listOf(sourceTile.row, sourceManageTile.row, egressTile.row, doctorTile.row, langTile.row, updatesTile.row, backupTile.row, hiddenTile.row, licenseTile.row)
             listOf(left, right).forEach { items ->
                 items.forEachIndexed { index, view ->
                     view.nextFocusUpId = items.getOrNull(index - 1)?.id ?: nav[tab].id
@@ -1218,6 +1287,114 @@ class MainActivity: Activity() {
             nav.forEachIndexed { idx, v -> v.nextFocusDownId = if (idx == 5) sourceTile.row.id else qualityTile.row.id }
         }
         nav[tab].requestFocus()
+    }
+    private fun showDoctorDialog(anchor: View, egressPill: TextView) {
+        val statusView = text(UiText.t("正在啟動多輪自檢…", "正在启动多轮自检…"), 14f, muted).apply { setPadding(dp(20), dp(12), dp(20), dp(6)) }
+        val logView = text("", 14f, white).apply { setPadding(dp(20), dp(4), dp(20), dp(12)); setLineSpacing(dp(4).toFloat(), 1f) }
+        val container = column().apply { addView(statusView); addView(ScrollView(this@MainActivity).apply { addView(logView) }, lp(-1, dp(230))) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(UiText.t("AI 自檢修復", "AI 自检修复"))
+            .setView(container)
+            .setNegativeButton(UiText.t("關閉", "关闭"), null)
+            .setNeutralButton(UiText.t("重新檢測", "重新检测"), null)
+            .setPositiveButton(UiText.t("一鍵修復", "一键修复"), null)
+            .create()
+        var latestReport: PlaybackDoctor.DoctorReport? = null
+        var busy = false
+        fun formatStep(step: PlaybackDoctor.CheckStep): String {
+            val mark = when (step.status) {
+                PlaybackDoctor.Status.OK -> "✓"
+                PlaybackDoctor.Status.WARN -> "!"
+                PlaybackDoctor.Status.FAIL -> "✗"
+            }
+            val title = UiText.t(step.titleTrad, step.titleSimp)
+            val detail = UiText.t(step.detailTrad, step.detailSimp)
+            return "$mark $title (${step.durationMs}ms)\n   $detail"
+        }
+        fun runChecks() {
+            if (busy || isDestroyed) return
+            busy = true
+            latestReport = null
+            val lines = mutableListOf<String>()
+            statusView.text = UiText.t("正在依序探測裝置、排行榜與主備線路…", "正在依次探测设备、排行榜与主备线路…")
+            logView.text = ""
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = false
+            Thread {
+                val report = PlaybackDoctor.run(
+                    PlaybackDoctor.Probes(
+                        deviceRegistered = { library.deviceRegistered() },
+                        checkRanking = { repository.comicRanking(1) },
+                        checkCategory = { repository.categoryCatalog(1, ContentType.COMIC, "") },
+                        ipv4Only = library.ipv4Only,
+                        mediaSourceLabel = UiText.sourceLabel(library.mediaSource.storedValue, library.mediaSource.label),
+                        appVersion = BuildConfig.VERSION_NAME
+                    )
+                ) { step ->
+                    main.post {
+                        if (!dialog.isShowing) return@post
+                        lines += formatStep(step)
+                        logView.text = lines.joinToString("\n\n")
+                    }
+                }
+                main.post {
+                    busy = false
+                    if (!dialog.isShowing) return@post
+                    latestReport = report
+                    statusView.text = when (report.overallStatus) {
+                        PlaybackDoctor.Status.OK -> UiText.t("所有項目皆正常", "所有项目均正常")
+                        PlaybackDoctor.Status.WARN -> UiText.t("發現可最佳化項目，可按「一鍵修復」", "发现可优化项目，可按「一键修复」")
+                        PlaybackDoctor.Status.FAIL -> UiText.t("偵測到異常，建議按「一鍵修復」", "检测到异常，建议按「一键修复」")
+                    }
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = true
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = report.suggestedActions.isNotEmpty()
+                }
+            }.start()
+        }
+        fun runRepair(actions: List<PlaybackDoctor.RepairAction>) {
+            if (busy || actions.isEmpty()) return
+            busy = true
+            statusView.text = UiText.t("正在執行一鍵修復…", "正在执行一键修复…")
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = false
+            Thread {
+                val applied = mutableListOf<String>()
+                actions.forEach { action ->
+                    when (action) {
+                        PlaybackDoctor.RepairAction.CLEAR_CACHES -> {
+                            repository.clearCaches()
+                            applied += UiText.t(action.labelTrad, action.labelSimp)
+                        }
+                        PlaybackDoctor.RepairAction.REFRESH_RANKING -> {
+                            repository.clearCaches()
+                            runCatching { repository.comicRanking(1) }
+                            applied += UiText.t(action.labelTrad, action.labelSimp)
+                        }
+                        PlaybackDoctor.RepairAction.REREGISTER_DEVICE -> {
+                            runCatching { registerDeviceOnce() }
+                            applied += UiText.t(action.labelTrad, action.labelSimp)
+                        }
+                        PlaybackDoctor.RepairAction.ENABLE_IPV4_ONLY -> {
+                            library.ipv4Only = true
+                            main.post { egressPill.text = UiText.t("僅 IPv4", "仅 IPv4") }
+                            applied += UiText.t(action.labelTrad, action.labelSimp)
+                        }
+                    }
+                }
+                main.post {
+                    busy = false
+                    if (!dialog.isShowing) return@post
+                    tabState.clear(); tabFocus.clear(); ranking = null
+                    Toast.makeText(this, UiText.t("已執行：", "已执行：") + applied.joinToString("、"), Toast.LENGTH_LONG).show()
+                    runChecks()
+                }
+            }.start()
+        }
+        dialog.setOnDismissListener { if (anchor.isAttachedToWindow) anchor.requestFocus() }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { runChecks() }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { runRepair(latestReport?.suggestedActions.orEmpty()) }
+        runChecks()
     }
     private fun runSearch(value: String,type: ContentType=library.contentType) {
         val clean=value.trim(); if(clean.isEmpty() || clean.length>80) return
@@ -1252,7 +1429,7 @@ class MainActivity: Activity() {
         }, { result ->
             detail=result; detailSeasons=emptyList(); library.observeFavorite(series.id,result.episodes.size,System.currentTimeMillis(),acknowledge=true)
             SeriesMediaTrait.recordSeriesMetadata(series)
-            SeriesMediaTrait.recordNature(series.id, SeriesMediaTrait.detectNature(result.series))
+            SeriesMediaTrait.detectOfficialNature(result.series)?.let { SeriesMediaTrait.recordNature(series.id, it) }
             val progress=library.progress(series.id)
             val target=ResumePlayback.target(result.episodes,progress?.episodeId,progress?.position ?: 0,progress?.completed==true)
             episodeIndex=target.index; group=episodeIndex/20
@@ -1320,12 +1497,14 @@ class MainActivity: Activity() {
         val heroArtwork=FrameLayout(this)
         val image=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
         heroArtwork.addView(image,FrameLayout.LayoutParams(-1,-1))
-        val heroNature=SeriesMediaTrait.detectNature(data.series)
+        val heroNature=SeriesMediaTrait.detectOfficialNature(data.series)
         val heroOrient=SeriesMediaTrait.detectOrientation(data.series)
-        heroArtwork.addView(text(heroNature.label,11f).apply {
-            setTypeface(null,Typeface.BOLD); setTextColor(Color.WHITE)
-            setPadding(dp(6),dp(3),dp(6),dp(3)); background=TvStyle.badge(this@MainActivity,heroNature.badgeColor,radius=4)
-        },FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply { topMargin=dp(6); leftMargin=dp(6) })
+        if(heroNature!=null) {
+            heroArtwork.addView(text(heroNature.label,11f).apply {
+                setTypeface(null,Typeface.BOLD); setTextColor(Color.WHITE)
+                setPadding(dp(6),dp(3),dp(6),dp(3)); background=TvStyle.badge(this@MainActivity,heroNature.badgeColor,radius=4)
+            },FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply { topMargin=dp(6); leftMargin=dp(6) })
+        }
         heroArtwork.addView(text(heroOrient.ratioText,10f,Color.rgb(241,245,249)).apply {
             setTypeface(null,Typeface.BOLD); gravity=Gravity.CENTER_VERTICAL
             compoundDrawablePadding=dp(5)
@@ -1336,7 +1515,8 @@ class MainActivity: Activity() {
         loadCover(image,data.series.cover)
         val info=column(); hero.addView(info,lp(0,-2).apply { weight=1f })
         info.addView(text(data.series.title,26f).apply { setTypeface(null,Typeface.BOLD); maxLines=2; ellipsize=TextUtils.TruncateAt.END })
-        info.addView(text("${data.episodes.size} 集  ·  ${heroNature.label}短剧  ·  ${heroOrient.label}（${heroOrient.ratioText}）  ·  ${data.series.tags}",13f,muted).apply { maxLines=1; setPadding(0,dp(8),0,dp(8)) })
+        val heroMeta=listOfNotNull("${data.episodes.size} 集", heroNature?.let { "${it.label}短剧" }, "${heroOrient.label}（${heroOrient.ratioText}）", data.series.tags.takeIf { it.isNotBlank() }).joinToString("  ·  ")
+        info.addView(text(heroMeta,13f,muted).apply { maxLines=1; setPadding(0,dp(8),0,dp(8)) })
         val description=data.series.description.ifBlank { "选择剧集开始观看" }
         val synopsis=text(description,15f,muted).apply { maxLines=if(synopsisExpanded) 20 else 2; ellipsize=TextUtils.TruncateAt.END }
         info.addView(synopsis)
@@ -1773,10 +1953,21 @@ class MainActivity: Activity() {
     }
     private fun installPlayerTouchControls(view: PlayerView) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val dragThreshold = touchSlop * 1.6f
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val maxVolume = audio?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
+
+        fun resetTouchState() {
+            touchDragging = false
+            touchMode = 0
+            touchPointerId = MotionEvent.INVALID_POINTER_ID
+            touchDragTarget = -1L
+        }
+
         val detector = GestureDetector(this, object: GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (screen != "player" || playError) return false
+                if (screen != "player" || playError || touchMode != 0) return false
                 if (hud.visibility == View.VISIBLE) hidePlaybackOverlay() else showPanel()
                 return true
             }
@@ -1784,69 +1975,155 @@ class MainActivity: Activity() {
                 if (screen != "player" || playError) return false
                 val w = view.width.coerceAtLeast(1)
                 when {
-                    e.x < w * 0.33f -> seek(-1, 0)
-                    e.x > w * 0.67f -> seek(1, 0)
-                    else -> togglePlayback()
+                    e.x < w * 0.33f -> {
+                        seek(-1, 0)
+                        hud.visibility = View.VISIBLE
+                        playbackText.text = UiText.t("快退 10 秒", "快退 10 秒")
+                        main.removeCallbacks(hideHud)
+                        main.postDelayed(hideHud, 3500L)
+                    }
+                    e.x > w * 0.67f -> {
+                        seek(1, 0)
+                        hud.visibility = View.VISIBLE
+                        playbackText.text = UiText.t("快進 10 秒", "快进 10 秒")
+                        main.removeCallbacks(hideHud)
+                        main.postDelayed(hideHud, 3500L)
+                    }
+                    else -> {
+                        togglePlayback()
+                        showHud()
+                    }
                 }
                 return true
             }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (screen != "player" || playError || e1 == null) return false
+                if (screen != "player" || playError || e1 == null || touchMode != 0) return false
                 val dy = e2.y - e1.y
                 val dx = e2.x - e1.x
-                if (kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.4f && dy < -dp(60) && velocityY < -300f) {
+                if (kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f && dy < -dp(64) && velocityY < -480f) {
                     showEpisodePanel(hud)
                     return true
                 }
                 return false
             }
         })
+
         view.setOnTouchListener { v, event ->
             if (screen != "player" || playError) return@setOnTouchListener false
-            if (detector.onTouchEvent(event)) {
-                touchDragging = false
-                touchDragTarget = -1L
+
+            // 多指觸控保護：避免誤觸導致進度條亂跳
+            if (event.pointerCount > 1) {
+                if (touchDragging) {
+                    resetTouchState()
+                    updatePlaybackText()
+                    showHud()
+                }
                 return@setOnTouchListener true
             }
+
             val p = player
             val duration = p?.duration?.coerceAtLeast(0L) ?: 0L
+
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    touchDragging = false
+                    // 先記錄起點座標與狀態，避免被 GestureDetector.onDown() 吞掉事件
+                    resetTouchState()
+                    touchPointerId = event.getPointerId(0)
                     touchDragStartX = event.x
+                    touchDragStartY = event.y
                     touchDragStartPos = currentPosition()
-                    touchDragTarget = -1L
+                    touchStartVolume = audio?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: 0
+                    val currentBright = window.attributes.screenBrightness
+                    touchStartBrightness = if (currentBright in 0.0f..1.0f) currentBright else 0.5f
+                    detector.onTouchEvent(event)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - touchDragStartX
-                    if (!touchDragging && kotlin.math.abs(dx) > touchSlop * 2 && playbackReady && duration > 0) {
-                        touchDragging = true
-                        hud.visibility = View.VISIBLE
-                        main.removeCallbacks(hideHud)
+                    if (touchPointerId == MotionEvent.INVALID_POINTER_ID || event.findPointerIndex(touchPointerId) < 0) {
+                        return@setOnTouchListener true
                     }
-                    if (touchDragging && duration > 0) {
-                        val width = v.width.coerceAtLeast(1).toFloat()
-                        val deltaMs = (dx / width * 90_000f).toLong()
-                        val target = (touchDragStartPos + deltaMs).coerceIn(0L, (duration - 500L).coerceAtLeast(0L))
-                        touchDragTarget = target
-                        val diffSec = ((target - touchDragStartPos) / 1000L)
-                        val sign = if (diffSec >= 0) "+" else ""
-                        playbackText.text = "${if (diffSec >= 0) "快进" else "快退"} $sign${diffSec} 秒  ·  ${formatTime(target)} / ${formatTime(duration)}"
-                        progressBar.progress = (target * 1000 / duration).toInt().coerceIn(0, 1000)
-                        main.removeCallbacks(hideHud)
+                    val idx = event.findPointerIndex(touchPointerId)
+                    val dx = event.getX(idx) - touchDragStartX
+                    val dy = event.getY(idx) - touchDragStartY
+                    val absDx = kotlin.math.abs(dx)
+                    val absDy = kotlin.math.abs(dy)
+
+                    if (touchMode == 0) {
+                        detector.onTouchEvent(event)
+                        if (absDx > dragThreshold && absDx > absDy * 1.25f && playbackReady && duration > 0) {
+                            touchMode = 1
+                            touchDragging = true
+                            hud.visibility = View.VISIBLE
+                            main.removeCallbacks(hideHud)
+                        } else if (absDy > dragThreshold && absDy > absDx * 1.25f) {
+                            val w = v.width.coerceAtLeast(1)
+                            touchMode = if (touchDragStartX < w * 0.45f) 3 else 2
+                            touchDragging = true
+                            hud.visibility = View.VISIBLE
+                            main.removeCallbacks(hideHud)
+                        }
+                    } else {
+                        when (touchMode) {
+                            1 -> if (duration > 0) {
+                                val width = v.width.coerceAtLeast(1).toFloat()
+                                val spanMs = duration.coerceIn(60_000L, 180_000L).toFloat()
+                                val deltaMs = (dx / width * spanMs).toLong()
+                                val target = (touchDragStartPos + deltaMs).coerceIn(0L, (duration - 500L).coerceAtLeast(0L))
+                                touchDragTarget = target
+                                val diffSec = (target - touchDragStartPos) / 1000L
+                                val sign = if (diffSec >= 0) "+" else ""
+                                val actionLabel = if (diffSec >= 0) UiText.t("快進", "快进") else UiText.t("快退", "快退")
+                                playbackText.text = "$actionLabel $sign${diffSec} 秒  ·  ${formatTime(target)} / ${formatTime(duration)}"
+                                progressBar.progress = (target * 1000 / duration).toInt().coerceIn(0, 1000)
+                                main.removeCallbacks(hideHud)
+                            }
+                            2 -> if (audio != null) {
+                                val height = v.height.coerceAtLeast(1).toFloat()
+                                val ratio = (-dy / (height * 0.65f))
+                                val nextVol = (touchStartVolume + ratio * maxVolume).toInt().coerceIn(0, maxVolume)
+                                audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, nextVol, 0)
+                                val pct = (nextVol * 100 / maxVolume)
+                                playbackText.text = "${UiText.t("音量", "音量")} $pct%"
+                                main.removeCallbacks(hideHud)
+                            }
+                            3 -> {
+                                val height = v.height.coerceAtLeast(1).toFloat()
+                                val ratio = (-dy / (height * 0.65f))
+                                val nextBright = (touchStartBrightness + ratio).coerceIn(0.05f, 1.0f)
+                                val lp = window.attributes
+                                lp.screenBrightness = nextBright
+                                window.attributes = lp
+                                val pct = (nextBright * 100).toInt()
+                                playbackText.text = "${UiText.t("亮度", "亮度")} $pct%"
+                                main.removeCallbacks(hideHud)
+                            }
+                        }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (touchDragging && touchDragTarget >= 0L) {
-                        val target = touchDragTarget
-                        touchDragging = false
-                        touchDragTarget = -1L
+                MotionEvent.ACTION_UP -> {
+                    val finishedMode = touchMode
+                    val target = touchDragTarget
+                    if (finishedMode == 0) {
+                        detector.onTouchEvent(event)
+                    }
+                    resetTouchState()
+                    if (finishedMode == 1 && target >= 0L) {
                         seekTo(target)
-                    } else {
-                        touchDragging = false
-                        touchDragTarget = -1L
+                    }
+                    if (finishedMode != 0) {
+                        updatePlaybackText()
+                        showHud()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    // 系統中斷手勢時取消本次拖曳，不誤觸跳轉
+                    val wasDragging = touchDragging
+                    resetTouchState()
+                    if (wasDragging) {
+                        updatePlaybackText()
+                        showHud()
                     }
                     true
                 }
@@ -2144,7 +2421,7 @@ class MainActivity: Activity() {
         speedDialog?.dismiss(); speedDialog=null
         main.removeCallbacks(hideHud); main.removeCallbacks(seekRunnable); pendingSeek=null
         playerListener?.let { player?.removeListener(it) }; playerListener=null
-        video?.close(); video=null; playerView?.setOnTouchListener(null); playerView?.player=null; playerView=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null; playerSeasonButton=null; userSeeking=false; touchDragging=false; touchDragTarget=-1L
+        video?.close(); video=null; playerView?.setOnTouchListener(null); playerView?.player=null; playerView=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null; playerSeasonButton=null; userSeeking=false; touchDragging=false; touchMode=0; touchPointerId=MotionEvent.INVALID_POINTER_ID; touchDragTarget=-1L
         closeTransport(playbackHttp); playbackHttp=null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }

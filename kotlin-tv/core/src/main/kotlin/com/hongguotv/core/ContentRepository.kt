@@ -200,7 +200,7 @@ class ContentRepository(
         LinkedHashMap(VendorConstants.device).apply {
             putAll(deviceIdentity)
         }
-    private val rankCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, CatalogPage>>()
+    private val rankCache = java.util.concurrent.ConcurrentHashMap<Pair<RankBoard, Int>, Pair<Long, CatalogPage>>()
     private fun text(url: String, signed: Signer.Request? = null, extraHeaders: Map<String, String> = emptyMap()): String {
         val isWeb = url.startsWith(site)
         val defaultUa = if (isWeb) VendorConstants.WEB_UA else VendorConstants.VIDEO_UA
@@ -275,18 +275,29 @@ class ContentRepository(
         ).also(SeriesMediaTrait::recordSeriesMetadata)
     }
     private fun valid(rows: List<Series>) = rows.filter { it.id.matches(Regex("[0-9]{1,30}")) && it.title.isNotBlank() }.distinctBy { it.id }
-    fun comicRanking(page: Int = 1): CatalogPage {
+    fun clearCaches() {
+        rankCache.clear()
+        genreCache.clear()
+        synchronized(categoryCursors) { categoryCursors.clear() }
+        synchronized(searchCursors) { searchCursors.clear() }
+        synchronized(searchCache) { searchCache.clear() }
+        synchronized(siblingsCache) { siblingsCache.clear() }
+        synchronized(newReleaseCacheLock) { newReleaseCache = null }
+    }
+    fun ranking(board: RankBoard = RankBoard.HOT_COMIC, page: Int = 1): CatalogPage {
         require(page in 1..100)
-        val cached = rankCache[page]
+        val key = board to page
+        val cached = rankCache[key]
         val now = clock()
         if (cached != null && now - cached.first < 300_000L) {
             return cached.second
         }
-        val url = if (page > 1) "$site/rank/hot-comic-drama?page=$page" else "$site/rank/hot-comic-drama"
-        val res = ComicRank.parse(text(url), page)
-        rankCache[page] = Pair(now, res)
+        val url = if (page > 1) "$site${board.path}?page=$page" else "$site${board.path}"
+        val res = ComicRank.parse(text(url), page, board)
+        rankCache[key] = Pair(now, res)
         return res
     }
+    fun comicRanking(page: Int = 1): CatalogPage = ranking(RankBoard.HOT_COMIC, page)
     fun categoryCatalog(page: Int = 1, type: ContentType = ContentType.COMIC, genreId: String = ""): CatalogPage {
         require(page in 1..100)
         val normalizedGenre = genreId.trim()

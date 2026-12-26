@@ -85,9 +85,14 @@ class HomeScreen(
         val card=cards["$shelfKey:${entry.series.id}"] ?: return false
         if(card.entry?.series?.cover!=entry.series.cover) { card.image?.setImageDrawable(null) }
         card.entry=entry; card.title.text=entry.series.title; card.label.text=entry.label
-        val nature=SeriesMediaTrait.detectNature(entry.series)
-        card.natureBadge?.text=nature.label
-        card.natureBadge?.background=TvStyle.badge(context,nature.badgeColor,radius=4)
+        val nature=SeriesMediaTrait.detectOfficialNature(entry.series)
+        if(nature!=null) {
+            card.natureBadge?.visibility=VISIBLE
+            card.natureBadge?.text=nature.label
+            card.natureBadge?.background=TvStyle.badge(context,nature.badgeColor,radius=4)
+        } else {
+            card.natureBadge?.visibility=GONE
+        }
         val orient=SeriesMediaTrait.detectOrientation(entry.series)
         card.orientationBadge?.apply {
             text=orient.ratioText
@@ -133,10 +138,11 @@ class HomeScreen(
                 if(entry!=null && image!=null) {
                     val artwork=FrameLayout(context)
                     artwork.addView(image,FrameLayout.LayoutParams(-1,-1))
-                    val nature=SeriesMediaTrait.detectNature(entry.series)
+                    val nature=SeriesMediaTrait.detectOfficialNature(entry.series)
                     natureBadge=TextView(context).apply {
-                        text=nature.label; textSize=10f; setTypeface(null,Typeface.BOLD); setTextColor(android.graphics.Color.WHITE)
-                        setPadding(dp(5),dp(2),dp(5),dp(2)); background=TvStyle.badge(context,nature.badgeColor,radius=4)
+                        text=nature?.label.orEmpty(); textSize=10f; setTypeface(null,Typeface.BOLD); setTextColor(android.graphics.Color.WHITE)
+                        setPadding(dp(5),dp(2),dp(5),dp(2))
+                        if(nature!=null) { background=TvStyle.badge(context,nature.badgeColor,radius=4); visibility=VISIBLE } else { visibility=GONE }
                     }
                     artwork.addView(natureBadge,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply { topMargin=dp(4); leftMargin=dp(4) })
                     val orient=SeriesMediaTrait.detectOrientation(entry.series)
